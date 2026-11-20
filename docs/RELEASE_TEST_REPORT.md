@@ -1,0 +1,56 @@
+# DinkVision Court Booking — Release Test Report
+
+- **Tested Application Commit:** `830098e95834f5b42202e74a73b85f85d6290055` (`830098e`)
+- **Report Date:** 2026-11-20 (`Asia/Manila`)
+- **Environment:**
+  - OS: Windows (`win32-x64`)
+  - Node.js: `v24.19.0` • npm: `11.17.0`
+  - Docker: `29.5.3` (`dinkvision-postgres` & `dinkvision-mailpit` running locally via `docker-compose.yml`)
+  - PostgreSQL: `16.6` (`postgres:16.6-alpine`, `max_connections=200`, `btree_gist` + `pgcrypto` enabled)
+  - Email Capture: Mailpit `axllent/mailpit:v1.22.3` (`localhost:1025` SMTP / `localhost:8025` Web & HTTP API)
+  - Next.js: `16.4.6` • TypeScript: `6.0.3` • Vitest: `5.1.1` • Playwright: `1.65.1` (`Chromium 159.0.8154.6`) • `@axe-core/playwright`: `4.14.0`
+- **Known Architectural Deviations / Assumptions:**
+  - Local PostgreSQL runs in Docker Compose (`dinkvision_dev`, `dinkvision_test`, `dinkvision_load`, `dinkvision_restore_test`) using Supabase-compatible pure SQL migrations (`supabase/migrations/0001_initial_schema.sql`) and custom PostgreSQL-backed admin sessions (`admin_users` / `admin_sessions`) rather than cloud Supabase GoTrue.
+  - Brand SVG wordmarks and court/hero images in `public/brand/` are documented temporary placeholders to be replaced with official DinkVision assets before public launch.
+  - Admin manual walk-in bookings (`ADMIN_MANUAL`) permit current-hour/imminent slots (`starts_at >= date_trunc('hour', server_now) && ends_at > server_now`) while still strictly enforcing active courts, operating hours, closures, non-midnight-crossing, and database exclusion constraints.
+  - Private booking links use URL fragment exchange (`/booking/access#<token>` -> `POST /api/public/bookings/session` -> `HttpOnly` cookie -> `/booking/status`) so raw bearer tokens never appear in HTTP paths, query strings, or server logs.
+
+---
+
+## Executed Checks & Measured Results
+
+| Check | Scope / Command | Outcome | Timing / Measured Metrics |
+|---|---|---|---|
+| Type checking | `npm run typecheck` (`tsc --noEmit`) | **Passed** | Exit 0; 0 errors |
+| Linting | `npm run lint` (`eslint .`) | **Passed** | Exit 0; 0 errors, 0 warnings |
+| Production build | `npm run build` (`next build --webpack`) | **Passed** | Exit 0; all player, admin, and 31 API routes compiled cleanly |
+| Scope audit | Regex scan across `src/`, `supabase/`, `scripts/` for payment/pricing/checkout/billing/receipt terms | **Passed** | 0 code/schema/UI occurrences (only migration header comment noting intentional omission) |
+| Real-PostgreSQL regression suite (`T01–T10`, `T12`) | `npm run test:regression` (`vitest run` against `dinkvision_test`) | **Passed (11/11)** | `7.66s` total (`7018ms` test execution): T01 (`409ms`), T02 (`707ms`), T03 (`406ms`), T04 (`451ms`), T05 (`421ms`), T06 (`495ms`), T07 (`393ms`), T08 (`472ms`), T09 (`371ms`), T10 (`437ms`), T12 (`2424ms`) |
+| Browser E2E, Mailpit & WCAG 2.2 AA (`T11`) | `npm run test:e2e` (Playwright Chromium `1440px`, `768px`, `360px` + `@axe-core/playwright` against production `next start` + `npm run worker`) | **Passed (1/1 full matrix)** | `11.4s` (total `12.3s`): 0 horizontal overflow (`<= 1px`), 0 critical/serious axe AA violations, verified Mailpit acknowledgment delivery, conflict input preservation, offline banner, keyboard input, and admin operations |
+| Encrypted backup & isolated restore rehearsal | `npm run db:backup` + `npm run db:restore` (`dinkvision_dev` -> `dinkvision_restore_test`) | **Passed** | Backup: `299ms` (`77,537 B` plaintext -> `77,573 B` AES-256-GCM). Restore & verification: `1421ms` (`venues=1`, `courts=3`, `bookings=20`, `allocations=18`, `adminUsers=1`, `auditEvents=26`, `ExclusionConstraint=true`, `AuditTrigger=true`, `AdminAuthVerified=true`) |
+| 10-court / 90-day / 10,800-booking load fixture | `npm run db:seed:load` (`dinkvision_load`) | **Passed** | Exit 0; 10 active courts, 90 days, `10,800` bookings seeded |
+| Load smoke (50 clients, 30s dry-run) | `npm run test:load -- --duration-sec=30 --clients=50` against `next start` + `dinkvision_load` (`RATE_LIMIT_BOOKING_PER_MIN=500`) | **Passed (smoke profile)** | `2,502` requests, `20` created, `480` expected `409` conflicts, `0` unexpected `5xx` (`0%` error rate), Read p50=`500.7 ms` / **p95=`586.3 ms`**, Write p50=`620.1 ms` / **p95=`740.5 ms`**, **0 overlapping active allocations** |
+| Soak smoke (30s dry-run) | `npm run test:soak -- --duration-sec=30` against `dinkvision_load` | **Passed (smoke profile)** | `138` cycles (`138` reads, `138` creates, `46` confirms, `46` declines, `92` cancels), `0` unexpected errors, **0 overlapping active allocations**, RSS `110.4`–`124.6 MB`, PG pool `totalCount=1, idleCount=1, waitingCount=0` |
+
+---
+
+## Visual Evidence Screenshots
+- `docs/screenshots/01-player-desktop-1440.png` — Player booking desktop (`1440x900`)
+- `docs/screenshots/02-player-mobile-360.png` — Player booking mobile (`360x800`)
+- `docs/screenshots/03-player-pending-status-mobile.png` — Private status page `Pending approval` mobile (`360x800`)
+- `docs/screenshots/04-player-conflict-state.png` — Conflict error preserving typed contact details
+- `docs/screenshots/05-admin-bookings-desktop-1440.png` — Admin calendar & pending queue (`1440x900`)
+- `docs/screenshots/06-admin-bookings-mobile-360.png` — Admin mobile agenda & queue (`360x800`)
+- `docs/screenshots/07-admin-courts-blocks-conflict.png` — Court deactivation conflict resolution list
+- `docs/screenshots/08-admin-overview-notifications-audit.png` — Operations overview, outbox & append-only audit log
+
+---
+
+## Unresolved Defects & Pending Release Gates
+- **Unresolved Critical/High Defects:** None observed in implemented scope (`0`).
+- **Pending / Unverified Release Gates (Required before production launch):**
+  1. **Full 30-Minute Load Test:** Only a 30-second 50-client smoke dry-run was executed locally; run the full 1800-second target (`npm run test:load -- --duration-sec=1800 --clients=50`) against the production-like deployment environment.
+  2. **Full 12-Hour Soak Test:** Only a 30-second soak smoke dry-run was executed locally; run the full 43,200-second run (`npm run test:soak -- --duration-sec=43200`) prior to initial production launch.
+  3. **Cross-Browser & Physical Device Matrix:** Automated E2E and axe-core checks ran on Playwright Chromium (`1440px`, `768px`, `360px`). Edge, Firefox, desktop Safari, Android Chrome, and iOS Safari remain unverified.
+  4. **Production Assets & Configuration:** Official DinkVision logo assets must replace temporary files in `public/brand/`, and venue staff must configure final operating hours, production SMTP/Resend credentials, backup storage, alert destinations, and `retention_days` in `/admin/settings`.
+  5. **Venue Pilot Acceptance:** On-site pilot walkthrough of all PRD §10 scenarios by venue staff on venue tablets/phones has not yet occurred.
