@@ -20,9 +20,9 @@ One-venue, multi-court pickleball court reservation application built with Next.
    ```
 
 2. **Configure environment variables:**
-   Copy `.env.example` to `.env.local` (already generated for local Docker defaults):
+   If `.env.local` does not exist yet, copy `.env.example` to `.env.local` and replace `CHANGE_ME` with your database password (for local `docker-compose.yml`, use `dinkvision_local_dev`) plus generated 64-hex keys:
    ```bash
-   cp .env.example .env.local
+   cp -n .env.example .env.local
    ```
 
 3. **Start local PostgreSQL & Mailpit containers:**
