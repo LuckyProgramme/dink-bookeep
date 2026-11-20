@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 216 40" width="216" height="40" role="img" aria-label="DinkVision">
+  <!-- Temporary placeholder wordmark per PRD Section 1/3; replace with official DinkVision logo asset before production launch -->
+  <g fill="none" fill-rule="evenodd">
+    <rect x="2" y="4" width="32" height="32" rx="8" fill="#001F49" />
+    <path d="M10 14V11H13M26 14V11H23M10 26V29H13M26 26V29H23" stroke="#00A99A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    <circle cx="18" cy="20" r="5" fill="#00A99A" />
+    <circle cx="16.5" cy="18.5" r="1" fill="#001F49" />
+    <circle cx="19.5" cy="18.5" r="1" fill="#001F49" />
+    <circle cx="18" cy="21.5" r="1" fill="#001F49" />
+    <text x="44" y="27" font-family="'Plus Jakarta Sans', system-ui, -apple-system, sans-serif" font-size="22" font-weight="800" letter-spacing="-0.4" fill="#001F49">DinkVision</text>
+  </g>
+</svg>

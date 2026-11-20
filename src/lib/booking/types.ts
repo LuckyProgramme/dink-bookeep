@@ -1,0 +1,133 @@
+export type BookingStatus =
+  | "PENDING"
+  | "CONFIRMED"
+  | "DECLINED"
+  | "EXPIRED"
+  | "CANCELLED"
+  | "COMPLETED"
+  | "NO_SHOW";
+
+export type BookingSource = "GUEST_WEB" | "ADMIN_MANUAL";
+
+export type NotificationStatus = "PENDING" | "RETRYING" | "SENT" | "FAILED" | "SUPPRESSED";
+
+export type NotificationEventType =
+  | "BOOKING_SUBMITTED"
+  | "BOOKING_CONFIRMED"
+  | "BOOKING_DECLINED"
+  | "BOOKING_CANCELLED"
+  | "BOOKING_EXPIRED"
+  | "BOOKING_RESCHEDULED"
+  | "CANCELLATION_REQUESTED";
+
+export interface VenuePolicy {
+  id: string;
+  slug: string;
+  name: string;
+  timezone: string;
+  slotIntervalMinutes: number;
+  minDurationMinutes: number;
+  maxDurationMinutes: number;
+  bookingWindowDays: number;
+  minNoticeMinutes: number;
+  holdDurationMinutes: number;
+  approvalServiceHoursNote: string;
+  adminNotificationEmail: string;
+  retentionDays: number | null;
+  policyVersion: number;
+  rowVersion: number;
+}
+
+export interface PublicCourtSummary {
+  id: string;
+  name: string;
+  surfaceLabel: string;
+  imageUrl: string | null;
+}
+
+export interface AvailabilitySlot {
+  startIso: string;
+  endIso: string;
+  label: string;
+  available: boolean;
+  reasonCode:
+    | "AVAILABLE"
+    | "OCCUPIED"
+    | "BLOCKED"
+    | "CLOSED"
+    | "NOTICE_PERIOD"
+    | "OUTSIDE_WINDOW"
+    | "CROSSES_MIDNIGHT"
+    | "OUTSIDE_HOURS";
+}
+
+export interface CourtAvailability {
+  court: PublicCourtSummary;
+  isClosedAllDay: boolean;
+  hoursLabel: string;
+  closureReason: string | null;
+  slots: AvailabilitySlot[];
+}
+
+export interface PublicAvailabilityResponse {
+  venue: {
+    name: string;
+    timezone: string;
+    slotIntervalMinutes: number;
+    minDurationMinutes: number;
+    maxDurationMinutes: number;
+    bookingWindowDays: number;
+    minNoticeMinutes: number;
+    holdDurationMinutes: number;
+    approvalServiceHoursNote: string;
+  };
+  date: string;
+  minDate: string;
+  maxDate: string;
+  durationMinutes: number;
+  serverNowIso: string;
+  courts: CourtAvailability[];
+}
+
+export interface PrivateBookingStatusView {
+  id: string;
+  reference: string;
+  status: BookingStatus;
+  courtId: string;
+  courtName: string;
+  surfaceLabel: string;
+  venueName: string;
+  timezone: string;
+  startsAtIso: string;
+  endsAtIso: string;
+  expiresAtIso: string | null;
+  checkedInAtIso: string | null;
+  cancellationRequestedAtIso: string | null;
+  cancellationRequestNote: string | null;
+  decisionReason: string | null;
+  canRequestCancellation: boolean;
+  serverNowIso: string;
+}
+
+export interface BookingSummaryAdmin {
+  id: string;
+  reference: string;
+  courtId: string;
+  courtName: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  startsAtIso: string;
+  endsAtIso: string;
+  status: BookingStatus;
+  source: BookingSource;
+  expiresAtIso: string | null;
+  checkedInAtIso: string | null;
+  cancellationRequestedAtIso: string | null;
+  cancellationRequestNote: string | null;
+  decisionReason: string | null;
+  decidedAtIso: string | null;
+  policyVersion: number;
+  rowVersion: number;
+  createdAtIso: string;
+}

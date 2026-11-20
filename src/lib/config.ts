@@ -1,0 +1,63 @@
+export const PRD_DEFAULTS = {
+  venueSlug: "dinkvision-court-club",
+  venueName: "DinkVision Court Club",
+  timezone: "Asia/Manila",
+  slotIntervalMinutes: 60,
+  minDurationMinutes: 60,
+  maxDurationMinutes: 120,
+  bookingWindowDays: 30,
+  minNoticeMinutes: 60,
+  holdDurationMinutes: 30,
+  privateTokenRetentionDaysAfterEnd: 30,
+  adminSessionCookieName: "dv_admin_session",
+  adminCsrfCookieName: "dv_admin_csrf",
+  bookingSessionCookieName: "dv_booking_token",
+} as const;
+
+export function getEnv() {
+  const databaseUrl =
+    process.env.DATABASE_URL ??
+    "postgresql://dinkvision:dinkvision_local_dev@localhost:54329/dinkvision_dev";
+
+  const appBaseUrl = (process.env.APP_BASE_URL ?? "http://localhost:3000").replace(/\/+$/, "");
+
+  return {
+    nodeEnv: process.env.NODE_ENV ?? "development",
+    databaseUrl,
+    testDatabaseUrl:
+      process.env.TEST_DATABASE_URL ??
+      "postgresql://dinkvision:dinkvision_local_dev@localhost:54329/dinkvision_test",
+    loadDatabaseUrl:
+      process.env.LOAD_DATABASE_URL ??
+      "postgresql://dinkvision:dinkvision_local_dev@localhost:54329/dinkvision_load",
+    restoreTestDatabaseUrl:
+      process.env.RESTORE_TEST_DATABASE_URL ??
+      "postgresql://dinkvision:dinkvision_local_dev@localhost:54329/dinkvision_restore_test",
+    appBaseUrl,
+    tokenEncryptionKey:
+      process.env.TOKEN_ENCRYPTION_KEY ??
+      "4c89e1f0a3b7d92e58c1f4a90b7d3e2165a4c8d2f9e0b1a3c7d5e9f2a4b6c8d0",
+    backupEncryptionKey:
+      process.env.BACKUP_ENCRYPTION_KEY ??
+      "9a7c5e3b1d0f8a6c4e2b0d9f7a5c3e1b8d6f4a2c0e9b7d5f3a1c8e6b4d2f0a9c",
+    emailProvider: (process.env.EMAIL_PROVIDER ?? "smtp").toLowerCase(),
+    smtpHost: process.env.SMTP_HOST ?? "localhost",
+    smtpPort: Number(process.env.SMTP_PORT ?? "1025"),
+    smtpSecure: process.env.SMTP_SECURE === "true",
+    smtpUser: process.env.SMTP_USER ?? "",
+    smtpPass: process.env.SMTP_PASS ?? "",
+    smtpFrom: process.env.SMTP_FROM ?? "DinkVision Court Club <no-reply@dinkvision.local>",
+    resendApiKey: process.env.RESEND_API_KEY ?? "",
+    adminSessionTtlHours: Math.max(1, Number(process.env.ADMIN_SESSION_TTL_HOURS ?? "12")),
+    adminIdleTimeoutMinutes: Math.max(5, Number(process.env.ADMIN_IDLE_TIMEOUT_MINUTES ?? "60")),
+    rateLimitBookingPerMin: Math.max(1, Number(process.env.RATE_LIMIT_BOOKING_PER_MIN ?? "15")),
+    rateLimitStatusPerMin: Math.max(1, Number(process.env.RATE_LIMIT_STATUS_PER_MIN ?? "60")),
+    rateLimitAdminLoginPerMin: Math.max(1, Number(process.env.RATE_LIMIT_ADMIN_LOGIN_PER_MIN ?? "10")),
+    workerExpiryIntervalMs: Math.max(1000, Number(process.env.WORKER_EXPIRY_INTERVAL_MS ?? "15000")),
+    workerOutboxIntervalMs: Math.max(1000, Number(process.env.WORKER_OUTBOX_INTERVAL_MS ?? "5000")),
+    workerMaxAttempts: Math.max(1, Number(process.env.WORKER_MAX_ATTEMPTS ?? "5")),
+    workerRetryBaseMs: Math.max(500, Number(process.env.WORKER_RETRY_BASE_MS ?? "5000")),
+    dockerPostgresContainer: process.env.DOCKER_POSTGRES_CONTAINER ?? "dinkvision-postgres",
+    postgresAdminUser: process.env.POSTGRES_ADMIN_USER ?? "dinkvision",
+  };
+}

@@ -1,0 +1,178 @@
+import { formatVenueDate, formatVenueDateTime, formatVenueTime } from "@/lib/time";
+import type { NotificationEventType } from "@/lib/booking/types";
+
+export interface EmailTemplatePayload {
+  reference: string;
+  courtName: string;
+  venueName: string;
+  timezone: string;
+  startsAtIso: string;
+  endsAtIso: string;
+  expiresAtIso?: string | null;
+  reason?: string | null;
+  customerName: string;
+  cancellationNote?: string | null;
+}
+
+export interface RenderedEmail {
+  subject: string;
+  text: string;
+  html: string;
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function buildNotificationSubject(
+  eventType: NotificationEventType,
+  reference: string,
+): string {
+  switch (eventType) {
+    case "BOOKING_SUBMITTED":
+      return `[${reference}] Booking request received — Pending approval`;
+    case "BOOKING_CONFIRMED":
+      return `[${reference}] Your court booking is confirmed`;
+    case "BOOKING_DECLINED":
+      return `[${reference}] Update on your court booking request`;
+    case "BOOKING_CANCELLED":
+      return `[${reference}] Court booking cancelled`;
+    case "BOOKING_EXPIRED":
+      return `[${reference}] Booking request hold expired`;
+    case "BOOKING_RESCHEDULED":
+      return `[${reference}] Your court booking has been rescheduled`;
+    case "CANCELLATION_REQUESTED":
+      return `[${reference}] Player cancellation request awaiting admin action`;
+  }
+}
+
+export function renderNotificationEmail(
+  eventType: NotificationEventType,
+  payload: EmailTemplatePayload,
+  privateUrl?: string | null,
+): RenderedEmail {
+  const startsAt = new Date(payload.startsAtIso);
+  const endsAt = new Date(payload.endsAtIso);
+  const dateStr = formatVenueDate(startsAt, payload.timezone);
+  const timeRange = `${formatVenueTime(startsAt, payload.timezone)} – ${formatVenueTime(endsAt, payload.timezone)}`;
+  const expiryStr = payload.expiresAtIso
+    ? formatVenueDateTime(new Date(payload.expiresAtIso), payload.timezone)
+    : null;
+
+  const subject = buildNotificationSubject(eventType, payload.reference);
+
+  let headline = "";
+  let intro = "";
+  let extraText = "";
+
+  switch (eventType) {
+    case "BOOKING_SUBMITTED":
+      headline = "Request received — Pending approval";
+      intro = `Hi ${payload.customerName}, we received your court booking request. Your slot is temporarily held while staff review it.`;
+      if (expiryStr) {
+        extraText = `Hold expires: ${expiryStr} (${payload.timezone}). If not confirmed before expiry, the hold releases automatically.`;
+      }
+      break;
+    case "BOOKING_CONFIRMED":
+      headline = "Court booking confirmed";
+      intro = `Hi ${payload.customerName}, great news — your reservation at ${payload.venueName} is confirmed.`;
+      break;
+    case "BOOKING_DECLINED":
+      headline = "Booking request declined";
+      intro = `Hi ${payload.customerName}, unfortunately your booking request could not be accommodated.`;
+      if (payload.reason) {
+        extraText = `Reason: ${payload.reason}`;
+      }
+      break;
+    case "BOOKING_CANCELLED":
+      headline = "Booking cancelled";
+      intro = `Hi ${payload.customerName}, your booking ${payload.reference} has been cancelled and the court slot has been released.`;
+      if (payload.reason) {
+        extraText = `Reason: ${payload.reason}`;
+      }
+      break;
+    case "BOOKING_EXPIRED":
+      headline = "Pending hold expired";
+      intro = `Hi ${payload.customerName}, the temporary hold for your booking request expired before admin confirmation. Please check live availability to submit a new request.`;
+      break;
+    case "BOOKING_RESCHEDULED":
+      headline = "Booking rescheduled";
+      intro = `Hi ${payload.customerName}, venue staff updated your booking schedule. See the updated court and time below.`;
+      if (payload.reason) {
+        extraText = `Reason: ${payload.reason}`;
+      }
+      if (expiryStr) {
+        extraText += `${extraText ? "\n" : ""}Pending hold expires: ${expiryStr} (${payload.timezone}).`;
+      }
+      break;
+    case "CANCELLATION_REQUESTED":
+      headline = "Cancellation request received";
+      intro = `Player ${payload.customerName} requested cancellation for booking ${payload.reference}. The court allocation remains active until an admin cancels the booking.`;
+      if (payload.cancellationNote) {
+        extraText = `Player note: ${payload.cancellationNote}`;
+      }
+      break;
+  }
+
+  const lines = [
+    `${payload.venueName} — ${headline}`,
+    "",
+    intro,
+    "",
+    `Reference: ${payload.reference}`,
+    `Court: ${payload.courtName}`,
+    `Date: ${dateStr}`,
+    `Time: ${timeRange} (${payload.timezone})`,
+  ];
+
+  if (extraText) {
+    lines.push("", extraText);
+  }
+  if (privateUrl && eventType !== "CANCELLATION_REQUESTED") {
+    lines.push("", `View your private booking status page: ${privateUrl}`);
+  }
+
+  const text = lines.join("\n");
+
+  const html = `<!doctype html>
+<html>
+  <body style="margin:0;padding:24px;background:#F4F7FA;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#0F172A;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #E2E8F0;">
+      <tr>
+        <td style="background:#001F49;padding:20px 24px;color:#FFFFFF;">
+          <div style="font-size:18px;font-weight:700;letter-spacing:-0.2px;">${escapeHtml(payload.venueName)}</div>
+          <div style="font-size:13px;color:#7FE3D9;margin-top:4px;">${escapeHtml(headline)}</div>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:24px;font-size:15px;line-height:1.55;">
+          <p style="margin:0 0 16px;">${escapeHtml(intro)}</p>
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="8" style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;font-size:14px;">
+            <tr><td style="color:#475569;width:120px;">Reference</td><td style="font-weight:700;color:#001F49;">${escapeHtml(payload.reference)}</td></tr>
+            <tr><td style="color:#475569;">Court</td><td style="font-weight:600;">${escapeHtml(payload.courtName)}</td></tr>
+            <tr><td style="color:#475569;">Date</td><td>${escapeHtml(dateStr)}</td></tr>
+            <tr><td style="color:#475569;">Time</td><td>${escapeHtml(timeRange)} (${escapeHtml(payload.timezone)})</td></tr>
+          </table>
+          ${
+            extraText
+              ? `<p style="margin:16px 0 0;padding:12px;background:#FFFBEB;border-left:3px solid #D97706;border-radius:4px;font-size:14px;">${escapeHtml(extraText).replace(/\n/g, "<br/>")}</p>`
+              : ""
+          }
+          ${
+            privateUrl && eventType !== "CANCELLATION_REQUESTED"
+              ? `<p style="margin:24px 0 0;"><a href="${escapeHtml(privateUrl)}" style="display:inline-block;background:#00A99A;color:#FFFFFF;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:8px;">Open Private Booking Status</a></p>`
+              : ""
+          }
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+
+  return { subject, text, html };
+}
