@@ -1,4 +1,5 @@
 export type BookingStatus =
+  | "AWAITING_PAYMENT_PROOF"
   | "PENDING"
   | "CONFIRMED"
   | "DECLINED"
@@ -13,6 +14,9 @@ export type NotificationStatus = "PENDING" | "RETRYING" | "SENT" | "FAILED" | "S
 
 export type NotificationEventType =
   | "BOOKING_SUBMITTED"
+  | "RECEIPT_UPLOADED"
+  | "RECEIPT_UPLOADED_ADMIN"
+  | "RECEIPT_REUPLOAD_REQUESTED"
   | "BOOKING_CONFIRMED"
   | "BOOKING_DECLINED"
   | "BOOKING_CANCELLED"
@@ -33,9 +37,23 @@ export interface VenuePolicy {
   holdDurationMinutes: number;
   approvalServiceHoursNote: string;
   adminNotificationEmail: string;
+  paymentInstructions: string;
+  paymentQrUrl: string | null;
+  hasCustomPaymentQr: boolean;
   retentionDays: number | null;
   policyVersion: number;
   rowVersion: number;
+}
+
+export interface BookingReceiptSummary {
+  id: string;
+  originalFilename: string;
+  mimeType: "image/png" | "image/jpeg" | "image/webp";
+  sizeBytes: number;
+  paymentReference: string | null;
+  uploadedAtIso: string;
+  isCurrent: boolean;
+  supersededAtIso: string | null;
 }
 
 export interface PublicCourtSummary {
@@ -105,6 +123,11 @@ export interface PrivateBookingStatusView {
   cancellationRequestedAtIso: string | null;
   cancellationRequestNote: string | null;
   decisionReason: string | null;
+  paymentInstructions: string;
+  paymentQrUrl: string | null;
+  currentReceipt: BookingReceiptSummary | null;
+  receiptHistoryCount: number;
+  canUploadReceipt: boolean;
   canRequestCancellation: boolean;
   serverNowIso: string;
 }
@@ -130,4 +153,5 @@ export interface BookingSummaryAdmin {
   policyVersion: number;
   rowVersion: number;
   createdAtIso: string;
+  currentReceipt: BookingReceiptSummary | null;
 }

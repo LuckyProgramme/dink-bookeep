@@ -38,15 +38,35 @@ export async function getPrimaryVenue(db: DbQueryable): Promise<VenuePolicy> {
     hold_duration_minutes: number;
     approval_service_hours_note: string;
     admin_notification_email: string;
+    payment_instructions: string;
+    payment_qr_url: string | null;
+    has_custom_qr: boolean;
+    payment_qr_updated_at: Date | null;
     retention_days: number | null;
     policy_version: number;
     row_version: number;
-  }>(`SELECT * FROM venues ORDER BY created_at ASC LIMIT 1`);
+  }>(
+    `SELECT
+       id, slug, name, timezone, slot_interval_minutes, min_duration_minutes,
+       max_duration_minutes, booking_window_days, min_notice_minutes,
+       hold_duration_minutes, approval_service_hours_note, admin_notification_email,
+       payment_instructions, payment_qr_url,
+       (payment_qr_data IS NOT NULL) AS has_custom_qr,
+       payment_qr_updated_at,
+       retention_days, policy_version, row_version
+     FROM venues
+     ORDER BY created_at ASC
+     LIMIT 1`,
+  );
 
   const row = res.rows[0];
   if (!row) {
     throw new NotFoundError("Venue configuration has not been initialized.", "VENUE_NOT_CONFIGURED");
   }
+
+  const paymentQrUrl = row.has_custom_qr
+    ? `/api/public/venue/payment-qr?v=${row.payment_qr_updated_at?.getTime() ?? row.row_version}`
+    : (row.payment_qr_url ?? "/gcash-reference.jpeg");
 
   return {
     id: row.id,
@@ -61,6 +81,9 @@ export async function getPrimaryVenue(db: DbQueryable): Promise<VenuePolicy> {
     holdDurationMinutes: row.hold_duration_minutes,
     approvalServiceHoursNote: row.approval_service_hours_note,
     adminNotificationEmail: row.admin_notification_email,
+    paymentInstructions: row.payment_instructions,
+    paymentQrUrl,
+    hasCustomPaymentQr: row.has_custom_qr,
     retentionDays: row.retention_days,
     policyVersion: row.policy_version,
     rowVersion: row.row_version,

@@ -76,6 +76,25 @@ export const adminDecisionVersionSchema = z.object({
   rowVersion: z.number().int().positive(),
 });
 
+export const adminConfirmSchema = z.object({
+  rowVersion: z.number().int().positive(),
+  overrideReason: z
+    .string()
+    .trim()
+    .min(3, "An override reason (at least 3 characters) is required when confirming without a receipt.")
+    .max(300, "Override reason must be 300 characters or fewer.")
+    .optional(),
+});
+
+export const adminRequestReceiptSchema = z.object({
+  rowVersion: z.number().int().positive(),
+  reason: z
+    .string()
+    .trim()
+    .min(3, "A short player-visible reason (at least 3 characters) is required.")
+    .max(300, "Reason must be 300 characters or fewer."),
+});
+
 export const adminDeclineCancelSchema = z.object({
   rowVersion: z.number().int().positive(),
   reason: z
@@ -169,5 +188,10 @@ export const updateVenueSettingsSchema = z.object({
   holdDurationMinutes: z.number().int().min(5).max(240),
   approvalServiceHoursNote: z.string().trim().min(5).max(300),
   adminNotificationEmail: z.string().trim().email().transform(normalizeEmail),
+  paymentInstructions: z
+    .string()
+    .trim()
+    .min(10, "Payment instructions must be at least 10 characters.")
+    .max(1000, "Payment instructions must be 1000 characters or fewer."),
   retentionDays: z.number().int().min(1).max(3650).nullable(),
 });

@@ -67,7 +67,8 @@ export async function getPublicAvailability(
 
   const courtIds = courtsRes.rows.map((c) => c.id);
 
-  // Immediately exclude expired PENDING holds from availability reads even before worker sweeps
+  // Immediately exclude expired holds from availability reads even before worker sweeps;
+  // receipt-uploaded PENDING bookings (expires_at IS NULL) stay held for admin review.
   const allocRes =
     courtIds.length > 0
       ? await pool.query<ActiveAllocationRow>(
@@ -79,7 +80,14 @@ export async function getPublicAvailability(
              AND a.interval_range && tstzrange($2, $3, '[)')
              AND (
                a.kind = 'BLOCK'
-               OR (b.id IS NOT NULL AND (b.status <> 'PENDING' OR b.expires_at > $4))
+               OR (
+                 b.id IS NOT NULL
+                 AND NOT (
+                   b.status IN ('AWAITING_PAYMENT_PROOF', 'PENDING')
+                   AND b.expires_at IS NOT NULL
+                   AND b.expires_at <= $4
+                 )
+               )
              )`,
           [courtIds, dayStartUtc, dayEndUtc, now],
         )

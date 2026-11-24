@@ -11,11 +11,16 @@ import { getPool, isExclusionViolation, lockCourts, withTransaction } from "@/li
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import { writeAuditEvent } from "@/lib/audit";
 import { buildNotificationSubject, type EmailTemplatePayload } from "@/lib/email/templates";
+import { type AllowedImageMime, validateImageBuffer } from "@/lib/image-validation";
 import { addDays, addMinutes, getServerNow } from "@/lib/time";
 import { normalizeEmail, normalizeFullName, normalizePhone } from "@/lib/validation";
 import { expireDuePendingBookingsForCourts } from "./expiry";
 import { getPrimaryVenue, validateBookingIntervalAgainstPolicy } from "./policy";
-import type { BookingStatus, PrivateBookingStatusView } from "./types";
+import type {
+  BookingReceiptSummary,
+  BookingStatus,
+  PrivateBookingStatusView,
+} from "./types";
 
 export interface CreateGuestBookingInput {
   courtId: string;
@@ -135,7 +140,7 @@ export async function createGuestBookingRequest(
       holdCandidate.getTime() < startsAt.getTime() ? holdCandidate : new Date(startsAt.getTime());
 
     if (expiresAt.getTime() <= now.getTime()) {
-      throw new ValidationError("Selected slot starts too soon to place a pending hold.");
+      throw new ValidationError("Selected slot starts too soon to place a payment receipt hold.");
     }
 
     const seqRes = await client.query<{ seq: string }>(
@@ -147,7 +152,7 @@ export async function createGuestBookingRequest(
       `INSERT INTO bookings (
          venue_id, court_id, reference, customer_name, customer_email, customer_phone,
          starts_at, ends_at, status, source, expires_at, policy_version
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING', 'GUEST_WEB', $9, $10)
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'AWAITING_PAYMENT_PROOF', 'GUEST_WEB', $9, $10)
        RETURNING id`,
       [
         venue.id,
@@ -208,7 +213,7 @@ export async function createGuestBookingRequest(
         courtId: input.courtId,
         startsAt: startsAt.toISOString(),
         endsAt: endsAt.toISOString(),
-        status: "PENDING",
+        status: "AWAITING_PAYMENT_PROOF",
         expiresAt: expiresAt.toISOString(),
         policyVersion: venue.policyVersion,
       },
@@ -223,6 +228,7 @@ export async function createGuestBookingRequest(
       endsAtIso: endsAt.toISOString(),
       expiresAtIso: expiresAt.toISOString(),
       customerName: normalizedName,
+      paymentInstructions: venue.paymentInstructions,
     };
 
     await client.query(
@@ -243,7 +249,7 @@ export async function createGuestBookingRequest(
     const responseBody = {
       bookingId,
       reference,
-      status: "PENDING" as BookingStatus,
+      status: "AWAITING_PAYMENT_PROOF" as BookingStatus,
       courtId: input.courtId,
       courtName,
       venueName: venue.name,
@@ -309,7 +315,7 @@ export async function getPrivateBookingStatus(
     throw new NotFoundError("Booking link is invalid, expired, or no longer active.", "BOOKING_NOT_FOUND");
   }
 
-  // Ensure inline expiry check if pending hold just elapsed
+  // Ensure inline expiry check if hold just elapsed
   const initialRes = await pool.query<{ court_id: string; status: BookingStatus; expires_at: Date | null }>(
     `SELECT court_id, status, expires_at FROM bookings WHERE id = $1`,
     [bookingId],
@@ -318,7 +324,11 @@ export async function getPrivateBookingStatus(
   if (!initial) {
     throw new NotFoundError("Booking link is invalid, expired, or no longer active.", "BOOKING_NOT_FOUND");
   }
-  if (initial.status === "PENDING" && initial.expires_at && initial.expires_at.getTime() <= now.getTime()) {
+  if (
+    (initial.status === "AWAITING_PAYMENT_PROOF" || initial.status === "PENDING") &&
+    initial.expires_at &&
+    initial.expires_at.getTime() <= now.getTime()
+  ) {
     await withTransaction(async (client) => {
       await lockCourts(client, [initial.court_id]);
       await expireDuePendingBookingsForCourts(client, [initial.court_id], now);
@@ -360,8 +370,50 @@ export async function getPrivateBookingStatus(
     throw new NotFoundError("Booking link is invalid, expired, or no longer active.", "BOOKING_NOT_FOUND");
   }
 
+  const venue = await getPrimaryVenue(pool);
+
+  const receiptsRes = await pool.query<{
+    id: string;
+    original_filename: string;
+    mime_type: AllowedImageMime;
+    size_bytes: number;
+    payment_reference: string | null;
+    uploaded_at: Date;
+    is_current: boolean;
+    superseded_at: Date | null;
+  }>(
+    `SELECT id, original_filename, mime_type, size_bytes, payment_reference, uploaded_at, is_current, superseded_at
+     FROM booking_receipts
+     WHERE booking_id = $1
+     ORDER BY uploaded_at DESC`,
+    [bookingId],
+  );
+
+  const currentReceiptRow = receiptsRes.rows.find((r) => r.is_current) ?? null;
+  const currentReceipt: BookingReceiptSummary | null = currentReceiptRow
+    ? {
+        id: currentReceiptRow.id,
+        originalFilename: currentReceiptRow.original_filename,
+        mimeType: currentReceiptRow.mime_type,
+        sizeBytes: currentReceiptRow.size_bytes,
+        paymentReference: currentReceiptRow.payment_reference,
+        uploadedAtIso: currentReceiptRow.uploaded_at.toISOString(),
+        isCurrent: currentReceiptRow.is_current,
+        supersededAtIso: currentReceiptRow.superseded_at
+          ? currentReceiptRow.superseded_at.toISOString()
+          : null,
+      }
+    : null;
+
+  const canUploadReceipt =
+    (row.status === "AWAITING_PAYMENT_PROOF" &&
+      Boolean(row.expires_at && now.getTime() < row.expires_at.getTime())) ||
+    row.status === "PENDING";
+
   const canRequestCancellation =
-    (row.status === "PENDING" || row.status === "CONFIRMED") &&
+    (row.status === "AWAITING_PAYMENT_PROOF" ||
+      row.status === "PENDING" ||
+      row.status === "CONFIRMED") &&
     now.getTime() < row.starts_at.getTime();
 
   return {
@@ -382,8 +434,263 @@ export async function getPrivateBookingStatus(
       : null,
     cancellationRequestNote: row.cancellation_request_note,
     decisionReason: row.decision_reason,
+    paymentInstructions: venue.paymentInstructions,
+    paymentQrUrl: venue.paymentQrUrl,
+    currentReceipt,
+    receiptHistoryCount: receiptsRes.rows.length,
+    canUploadReceipt,
     canRequestCancellation,
     serverNowIso: now.toISOString(),
+  };
+}
+
+export async function uploadBookingReceipt(
+  pool: Pool = getPool(),
+  rawToken: string | undefined | null,
+  input: {
+    buffer: Buffer;
+    originalFilename: string;
+    paymentReference?: string | null;
+  },
+  nowOverride?: Date,
+): Promise<PrivateBookingStatusView> {
+  const validated = validateImageBuffer(input.buffer, input.originalFilename);
+  const cleanRefNote = input.paymentReference?.trim()
+    ? input.paymentReference.trim().slice(0, 160)
+    : null;
+
+  const now = getServerNow(nowOverride);
+  const bookingId = await verifyPrivateBookingToken(pool, rawToken, now);
+  if (!bookingId) {
+    throw new NotFoundError("Booking link is invalid, expired, or no longer active.", "BOOKING_NOT_FOUND");
+  }
+
+  await withTransaction(async (client) => {
+    const preRes = await client.query<{ court_id: string }>(
+      `SELECT court_id FROM bookings WHERE id = $1`,
+      [bookingId],
+    );
+    const courtId = preRes.rows[0]?.court_id;
+    if (!courtId) {
+      throw new NotFoundError("Booking link is invalid, expired, or no longer active.", "BOOKING_NOT_FOUND");
+    }
+
+    await lockCourts(client, [courtId]);
+    await expireDuePendingBookingsForCourts(client, [courtId], now);
+
+    const bRes = await client.query<{
+      id: string;
+      reference: string;
+      status: BookingStatus;
+      starts_at: Date;
+      ends_at: Date;
+      expires_at: Date | null;
+      customer_name: string;
+      customer_email: string;
+      row_version: number;
+      court_name: string;
+      venue_name: string;
+      timezone: string;
+      admin_notification_email: string;
+    }>(
+      `SELECT
+         b.id, b.reference, b.status, b.starts_at, b.ends_at, b.expires_at,
+         b.customer_name, b.customer_email, b.row_version,
+         c.name AS court_name, v.name AS venue_name, v.timezone, v.admin_notification_email
+       FROM bookings b
+       JOIN courts c ON c.id = b.court_id
+       JOIN venues v ON v.id = b.venue_id
+       WHERE b.id = $1
+       FOR UPDATE OF b`,
+      [bookingId],
+    );
+
+    const booking = bRes.rows[0];
+    if (!booking) {
+      throw new NotFoundError("Booking link is invalid, expired, or no longer active.", "BOOKING_NOT_FOUND");
+    }
+
+    if (booking.status === "EXPIRED") {
+      throw new ConflictError(
+        "HOLD_EXPIRED",
+        "Your hold expired before a payment receipt was uploaded. Please book an available slot again.",
+      );
+    }
+
+    if (booking.status !== "AWAITING_PAYMENT_PROOF" && booking.status !== "PENDING") {
+      throw new ConflictError(
+        "INVALID_BOOKING_STATE",
+        `Cannot upload a receipt because this booking is ${booking.status.toLowerCase()}.`,
+      );
+    }
+
+    if (
+      booking.status === "AWAITING_PAYMENT_PROOF" &&
+      booking.expires_at &&
+      now.getTime() >= booking.expires_at.getTime()
+    ) {
+      throw new ConflictError(
+        "HOLD_EXPIRED",
+        "Your hold expired before a payment receipt was uploaded. Please book an available slot again.",
+      );
+    }
+
+    const priorRes = await client.query<{ id: string }>(
+      `UPDATE booking_receipts
+       SET is_current = false,
+           superseded_at = $2
+       WHERE booking_id = $1 AND is_current = true
+       RETURNING id`,
+      [booking.id, now],
+    );
+    const isReplacement = priorRes.rows.length > 0;
+
+    const receiptRes = await client.query<{ id: string }>(
+      `INSERT INTO booking_receipts (
+         booking_id, is_current, original_filename, mime_type, size_bytes,
+         sha256_hex, payment_reference, file_data, uploaded_at
+       ) VALUES ($1, true, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id`,
+      [
+        booking.id,
+        validated.originalFilename,
+        validated.mimeType,
+        validated.sizeBytes,
+        validated.sha256Hex,
+        cleanRefNote,
+        validated.buffer,
+        now,
+      ],
+    );
+    const receiptId = receiptRes.rows[0]!.id;
+
+    const newVersion = booking.row_version + 1;
+    // Transition AWAITING_PAYMENT_PROOF -> PENDING and clear auto-expiry so paid bookings never auto-cancel
+    await client.query(
+      `UPDATE bookings
+       SET status = 'PENDING',
+           expires_at = NULL,
+           decision_reason = CASE
+             WHEN status = 'AWAITING_PAYMENT_PROOF' THEN NULL
+             ELSE decision_reason
+           END,
+           row_version = $2,
+           updated_at = $3
+       WHERE id = $1`,
+      [booking.id, newVersion, now],
+    );
+
+    await writeAuditEvent(client, {
+      actorType: "GUEST",
+      actorLabel: "guest",
+      entityType: "booking",
+      entityId: booking.id,
+      bookingId: booking.id,
+      action: isReplacement ? "RECEIPT_REPLACED" : "RECEIPT_UPLOADED",
+      reason: cleanRefNote,
+      previousValue: { status: booking.status, rowVersion: booking.row_version },
+      newValue: {
+        status: "PENDING",
+        rowVersion: newVersion,
+        receiptId,
+        mimeType: validated.mimeType,
+        sizeBytes: validated.sizeBytes,
+        sha256Hex: validated.sha256Hex,
+      },
+      metadata: { reference: booking.reference },
+    });
+
+    const emailPayload: EmailTemplatePayload = {
+      reference: booking.reference,
+      courtName: booking.court_name,
+      venueName: booking.venue_name,
+      timezone: booking.timezone,
+      startsAtIso: booking.starts_at.toISOString(),
+      endsAtIso: booking.ends_at.toISOString(),
+      customerName: booking.customer_name,
+      paymentReference: cleanRefNote,
+    };
+
+    const privateStatusUrl = `${getEnv().appBaseUrl}/booking/access#${rawToken!.trim()}`;
+
+    await client.query(
+      `INSERT INTO notification_outbox (
+         booking_id, booking_version, event_type, recipient_email, subject, payload,
+         encrypted_private_url, dedupe_key
+       ) VALUES ($1, $2, 'RECEIPT_UPLOADED', $3, $4, $5::jsonb, $6, $7)
+       ON CONFLICT (dedupe_key) DO NOTHING`,
+      [
+        booking.id,
+        newVersion,
+        booking.customer_email,
+        buildNotificationSubject("RECEIPT_UPLOADED", booking.reference),
+        JSON.stringify(emailPayload),
+        encryptSecret(privateStatusUrl),
+        `${booking.id}:RECEIPT_UPLOADED:${newVersion}`,
+      ],
+    );
+
+    await client.query(
+      `INSERT INTO notification_outbox (
+         booking_id, booking_version, event_type, recipient_email, subject, payload, dedupe_key
+       ) VALUES ($1, $2, 'RECEIPT_UPLOADED_ADMIN', $3, $4, $5::jsonb, $6)
+       ON CONFLICT (dedupe_key) DO NOTHING`,
+      [
+        booking.id,
+        newVersion,
+        booking.admin_notification_email,
+        buildNotificationSubject("RECEIPT_UPLOADED_ADMIN", booking.reference),
+        JSON.stringify(emailPayload),
+        `${booking.id}:RECEIPT_UPLOADED_ADMIN:${newVersion}`,
+      ],
+    );
+  }, pool);
+
+  return getPrivateBookingStatus(pool, rawToken, now);
+}
+
+export async function getPrivateBookingReceiptBinary(
+  pool: Pool = getPool(),
+  rawToken: string | undefined | null,
+  receiptId?: string,
+  nowOverride?: Date,
+): Promise<{
+  fileData: Buffer;
+  mimeType: AllowedImageMime;
+  originalFilename: string;
+}> {
+  const now = getServerNow(nowOverride);
+  const bookingId = await verifyPrivateBookingToken(pool, rawToken, now);
+  if (!bookingId) {
+    throw new NotFoundError("Receipt not found.", "RECEIPT_NOT_FOUND");
+  }
+
+  const res = await pool.query<{
+    file_data: Buffer;
+    mime_type: AllowedImageMime;
+    original_filename: string;
+  }>(
+    receiptId
+      ? `SELECT file_data, mime_type, original_filename
+         FROM booking_receipts
+         WHERE booking_id = $1 AND id = $2
+         LIMIT 1`
+      : `SELECT file_data, mime_type, original_filename
+         FROM booking_receipts
+         WHERE booking_id = $1 AND is_current = true
+         LIMIT 1`,
+    receiptId ? [bookingId, receiptId] : [bookingId],
+  );
+
+  const row = res.rows[0];
+  if (!row) {
+    throw new NotFoundError("Receipt not found.", "RECEIPT_NOT_FOUND");
+  }
+
+  return {
+    fileData: row.file_data,
+    mimeType: row.mime_type,
+    originalFilename: row.original_filename,
   };
 }
 
@@ -449,7 +756,11 @@ export async function requestBookingCancellation(
       return true;
     }
 
-    if (booking.status !== "PENDING" && booking.status !== "CONFIRMED") {
+    if (
+      booking.status !== "AWAITING_PAYMENT_PROOF" &&
+      booking.status !== "PENDING" &&
+      booking.status !== "CONFIRMED"
+    ) {
       throw new ConflictError(
         "INVALID_BOOKING_STATE",
         `Cannot request cancellation because this booking is ${booking.status.toLowerCase()}.`,

@@ -2,7 +2,7 @@
 
 One-venue, multi-court pickleball court reservation application built with Next.js, TypeScript, and PostgreSQL (Supabase-compatible SQL migrations), featuring guest court requests, temporary pending holds, authenticated staff management, durable email outbox processing, and database-enforced concurrency guarantees.
 
-> **Scope note:** Per PRD v1.0, this application intentionally contains **no** payment processing, pricing screens, checkout, billing, receipt uploads, player accounts, recurring bookings, or third-party hardware integrations.
+> **Payment receipt step:** Submitting a booking creates a temporary `AWAITING_PAYMENT_PROOF` court hold. Players view venue payment instructions and the GCash QR code (`/gcash-reference.jpeg` by default, customizable in `/admin/settings`) on `/booking/status` and upload a receipt screenshot (PNG, JPEG, or WEBP up to 5 MB) to advance into **Pending approval**. Pricing/checkout calculations and payment gateway webhooks are intentionally excluded.
 
 ## Brand Assets Notice
 - Current wordmark files (`public/brand/dinkvision-wordmark.svg`, `public/brand/dinkvision-wordmark-dark.svg`) and facility images (`public/brand/hero-court.jpg`, `public/brand/court-01.jpg`, `public/brand/court-02.jpg`, `public/brand/court-03.jpg`) are **clearly documented temporary placeholders**.
@@ -70,7 +70,7 @@ One-venue, multi-court pickleball court reservation application built with Next.
 npm run typecheck
 npm run lint
 npm run build
-npm run test:regression        # T01-T10 & T12 against real Postgres (dinkvision_test)
+npm run test:regression        # T01-T10, T12 & T13 against real Postgres (dinkvision_test)
 npm run test:e2e               # T11 + player-to-admin Playwright + axe-core AA + screenshots
 npm run db:backup              # Encrypted pg_dump backup to backups/*.sql.enc
 npm run db:restore             # Isolated restore + schema/constraint/auth verification

@@ -12,6 +12,8 @@ export interface EmailTemplatePayload {
   reason?: string | null;
   customerName: string;
   cancellationNote?: string | null;
+  paymentInstructions?: string | null;
+  paymentReference?: string | null;
 }
 
 export interface RenderedEmail {
@@ -35,7 +37,13 @@ export function buildNotificationSubject(
 ): string {
   switch (eventType) {
     case "BOOKING_SUBMITTED":
-      return `[${reference}] Booking request received — Pending approval`;
+      return `[${reference}] Action required — Upload your payment receipt`;
+    case "RECEIPT_UPLOADED":
+      return `[${reference}] Payment receipt received — Pending approval`;
+    case "RECEIPT_UPLOADED_ADMIN":
+      return `[${reference}] Payment receipt uploaded — Ready for admin review`;
+    case "RECEIPT_REUPLOAD_REQUESTED":
+      return `[${reference}] New payment receipt requested`;
     case "BOOKING_CONFIRMED":
       return `[${reference}] Your court booking is confirmed`;
     case "BOOKING_DECLINED":
@@ -43,7 +51,7 @@ export function buildNotificationSubject(
     case "BOOKING_CANCELLED":
       return `[${reference}] Court booking cancelled`;
     case "BOOKING_EXPIRED":
-      return `[${reference}] Booking request hold expired`;
+      return `[${reference}] Booking hold expired`;
     case "BOOKING_RESCHEDULED":
       return `[${reference}] Your court booking has been rescheduled`;
     case "CANCELLATION_REQUESTED":
@@ -72,10 +80,37 @@ export function renderNotificationEmail(
 
   switch (eventType) {
     case "BOOKING_SUBMITTED":
-      headline = "Request received — Pending approval";
-      intro = `Hi ${payload.customerName}, we received your court booking request. Your slot is temporarily held while staff review it.`;
+      headline = "Action required: upload payment receipt";
+      intro = `Hi ${payload.customerName}, your selected court is temporarily held while you send payment and upload your receipt screenshot on your private booking status page.`;
+      if (payload.paymentInstructions) {
+        extraText = `Payment instructions: ${payload.paymentInstructions}`;
+      }
       if (expiryStr) {
-        extraText = `Hold expires: ${expiryStr} (${payload.timezone}). If not confirmed before expiry, the hold releases automatically.`;
+        extraText += `${extraText ? "\n" : ""}Upload deadline (hold expires): ${expiryStr} (${payload.timezone}).`;
+      }
+      break;
+    case "RECEIPT_UPLOADED":
+      headline = "Payment receipt received — Pending approval";
+      intro = `Hi ${payload.customerName}, we received your payment receipt screenshot for ${payload.reference}. Your court slot remains held while venue staff review and confirm your booking.`;
+      if (payload.paymentReference) {
+        extraText = `Payment reference note: ${payload.paymentReference}`;
+      }
+      break;
+    case "RECEIPT_UPLOADED_ADMIN":
+      headline = "Payment receipt uploaded — Ready for review";
+      intro = `Player ${payload.customerName} uploaded a payment receipt for booking ${payload.reference}. Sign in to the admin dashboard to verify the receipt and confirm or decline.`;
+      if (payload.paymentReference) {
+        extraText = `Payment reference note: ${payload.paymentReference}`;
+      }
+      break;
+    case "RECEIPT_REUPLOAD_REQUESTED":
+      headline = "Please upload a new payment receipt";
+      intro = `Hi ${payload.customerName}, venue staff reviewed your submission for ${payload.reference} and requested a clearer or updated payment receipt screenshot.`;
+      if (payload.reason) {
+        extraText = `Staff note: ${payload.reason}`;
+      }
+      if (expiryStr) {
+        extraText += `${extraText ? "\n" : ""}New upload deadline (hold expires): ${expiryStr} (${payload.timezone}).`;
       }
       break;
     case "BOOKING_CONFIRMED":
@@ -97,8 +132,8 @@ export function renderNotificationEmail(
       }
       break;
     case "BOOKING_EXPIRED":
-      headline = "Pending hold expired";
-      intro = `Hi ${payload.customerName}, the temporary hold for your booking request expired before admin confirmation. Please check live availability to submit a new request.`;
+      headline = "Booking hold expired";
+      intro = `Hi ${payload.customerName}, the temporary hold for your booking expired before a receipt was uploaded or confirmed. Please check live availability to submit a new request.`;
       break;
     case "BOOKING_RESCHEDULED":
       headline = "Booking rescheduled";
@@ -107,7 +142,7 @@ export function renderNotificationEmail(
         extraText = `Reason: ${payload.reason}`;
       }
       if (expiryStr) {
-        extraText += `${extraText ? "\n" : ""}Pending hold expires: ${expiryStr} (${payload.timezone}).`;
+        extraText += `${extraText ? "\n" : ""}Hold expires: ${expiryStr} (${payload.timezone}).`;
       }
       break;
     case "CANCELLATION_REQUESTED":
@@ -133,7 +168,11 @@ export function renderNotificationEmail(
   if (extraText) {
     lines.push("", extraText);
   }
-  if (privateUrl && eventType !== "CANCELLATION_REQUESTED") {
+  const showPrivateButton =
+    Boolean(privateUrl) &&
+    eventType !== "CANCELLATION_REQUESTED" &&
+    eventType !== "RECEIPT_UPLOADED_ADMIN";
+  if (showPrivateButton && privateUrl) {
     lines.push("", `View your private booking status page: ${privateUrl}`);
   }
 
@@ -164,8 +203,8 @@ export function renderNotificationEmail(
               : ""
           }
           ${
-            privateUrl && eventType !== "CANCELLATION_REQUESTED"
-              ? `<p style="margin:24px 0 0;"><a href="${escapeHtml(privateUrl)}" style="display:inline-block;background:#00A99A;color:#FFFFFF;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:8px;">Open Private Booking Status</a></p>`
+            showPrivateButton && privateUrl
+              ? `<p style="margin:24px 0 0;"><a href="${escapeHtml(privateUrl)}" style="display:inline-block;background:#00766B;color:#FFFFFF;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:8px;">Open Private Booking Status</a></p>`
               : ""
           }
         </td>

@@ -707,11 +707,14 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
             <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-950">
               <div className="flex items-center gap-2 font-bold">
                 <Clock className="h-4 w-4 text-amber-700" aria-hidden="true" />
-                <span>Subject to admin confirmation</span>
+                <span>Next step: upload GCash payment receipt</span>
               </div>
               <p className="mt-1 text-amber-900">
                 Submitting places a {availability.venue.holdDurationMinutes}-minute temporary hold
-                (capped at start time). {availability.venue.approvalServiceHoursNote}
+                (capped at start time). On the next page, send your GCash payment using the QR code
+                and upload your receipt screenshot to enter{" "}
+                <strong className="font-semibold">Pending approval</strong>.{" "}
+                {availability.venue.approvalServiceHoursNote}
               </p>
             </div>
 
@@ -725,7 +728,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
             </button>
 
             <p className="text-center text-xs text-slate-600">
-              We&apos;ll email you once your booking is confirmed.
+              Next, upload your payment receipt screenshot so staff can verify and confirm your booking.
             </p>
           </form>
         </section>

@@ -1,10 +1,20 @@
 "use client";
 
-import { useState } from "react";
-import { AlertCircle, CheckCircle2, Loader2, Terminal } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Loader2,
+  QrCode,
+  RotateCcw,
+  Terminal,
+  Upload,
+} from "lucide-react";
 import type { VenuePolicy } from "@/lib/booking/types";
 import { adminFetch } from "@/lib/client/admin-api";
 import { formatClientVenueDateTime } from "@/lib/client/format";
+
+const MAX_QR_UPLOAD_BYTES = 5 * 1024 * 1024;
 
 export function SettingsWorkspace({
   initialVenue,
@@ -28,6 +38,7 @@ export function SettingsWorkspace({
   const [minNoticeMinutes, setMinNoticeMinutes] = useState(initialVenue.minNoticeMinutes);
   const [holdDurationMinutes, setHoldDurationMinutes] = useState(initialVenue.holdDurationMinutes);
   const [approvalNote, setApprovalNote] = useState(initialVenue.approvalServiceHoursNote);
+  const [paymentInstructions, setPaymentInstructions] = useState(initialVenue.paymentInstructions);
   const [adminEmail, setAdminEmail] = useState(initialVenue.adminNotificationEmail);
   const [retentionDays, setRetentionDays] = useState(
     initialVenue.retentionDays !== null ? String(initialVenue.retentionDays) : "",
@@ -36,6 +47,18 @@ export function SettingsWorkspace({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  const qrInputRef = useRef<HTMLInputElement | null>(null);
+  const [qrFile, setQrFile] = useState<File | null>(null);
+  const [qrPreviewUrl, setQrPreviewUrl] = useState<string | null>(null);
+  const [qrBusy, setQrBusy] = useState(false);
+
+  useEffect(() => {
+    if (!qrPreviewUrl) return;
+    return () => {
+      URL.revokeObjectURL(qrPreviewUrl);
+    };
+  }, [qrPreviewUrl]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,6 +82,7 @@ export function SettingsWorkspace({
           holdDurationMinutes: Number(holdDurationMinutes),
           approvalServiceHoursNote: approvalNote.trim(),
           adminNotificationEmail: adminEmail.trim(),
+          paymentInstructions: paymentInstructions.trim(),
           retentionDays: parsedRetention,
         }),
       });
@@ -67,6 +91,7 @@ export function SettingsWorkspace({
         policyHistory: typeof initialHistory;
       }>("/api/admin/settings");
       setVenue(fresh.venue);
+      setPaymentInstructions(fresh.venue.paymentInstructions);
       setHistory(fresh.policyHistory);
       setSavedNotice(
         `Settings saved (Policy v${fresh.venue.policyVersion}). Existing bookings keep their applied policy version.`,
@@ -75,6 +100,74 @@ export function SettingsWorkspace({
       setError(err instanceof Error ? err.message : "Failed to update venue settings.");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleQrFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setError(null);
+    setSavedNotice(null);
+    const file = e.target.files?.[0] ?? null;
+    if (!file) {
+      setQrFile(null);
+      setQrPreviewUrl(null);
+      return;
+    }
+    if (file.size === 0 || file.size > MAX_QR_UPLOAD_BYTES) {
+      setError("Payment QR image must be a non-empty PNG, JPEG, or WEBP up to 5 MB.");
+      setQrFile(null);
+      setQrPreviewUrl(null);
+      if (qrInputRef.current) qrInputRef.current.value = "";
+      return;
+    }
+    setQrFile(file);
+    setQrPreviewUrl(file.type.startsWith("image/") ? URL.createObjectURL(file) : null);
+  };
+
+  const handleUploadQr = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!qrFile) {
+      setError("Please select a QR image file first.");
+      return;
+    }
+    setQrBusy(true);
+    setError(null);
+    setSavedNotice(null);
+    try {
+      const formData = new FormData();
+      formData.append("file", qrFile);
+      const res = await adminFetch<{ venue: VenuePolicy }>("/api/admin/settings/payment-qr", {
+        method: "POST",
+        body: formData,
+      });
+      setVenue(res.venue);
+      setQrFile(null);
+      setQrPreviewUrl(null);
+      if (qrInputRef.current) qrInputRef.current.value = "";
+      setSavedNotice("Custom payment QR code updated.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to upload payment QR code.");
+    } finally {
+      setQrBusy(false);
+    }
+  };
+
+  const handleResetQr = async () => {
+    setQrBusy(true);
+    setError(null);
+    setSavedNotice(null);
+    try {
+      const res = await adminFetch<{ venue: VenuePolicy }>("/api/admin/settings/payment-qr", {
+        method: "DELETE",
+      });
+      setVenue(res.venue);
+      setQrFile(null);
+      setQrPreviewUrl(null);
+      if (qrInputRef.current) qrInputRef.current.value = "";
+      setSavedNotice("Payment QR reset to default venue GCash QR (/gcash-reference.jpeg).");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reset payment QR code.");
+    } finally {
+      setQrBusy(false);
     }
   };
 
@@ -293,6 +386,25 @@ export function SettingsWorkspace({
           />
         </div>
 
+        <div>
+          <label htmlFor="vs-payment-instructions" className="block text-sm font-bold text-[#001F49]">
+            Payment instructions (shown on booking status page before receipt upload)
+          </label>
+          <textarea
+            id="vs-payment-instructions"
+            rows={4}
+            required
+            minLength={10}
+            maxLength={1000}
+            value={paymentInstructions}
+            onChange={(e) => setPaymentInstructions(e.target.value)}
+            className="mt-1 w-full rounded-lg border border-[#DCE3EC] p-3 text-sm"
+          />
+          <p className="mt-1 text-xs text-slate-600">
+            Explain where players send GCash payment and reminding them to upload their screenshot.
+          </p>
+        </div>
+
         <button
           type="submit"
           disabled={saving}
@@ -302,6 +414,85 @@ export function SettingsWorkspace({
           <span>Save settings</span>
         </button>
       </form>
+
+      {/* Payment QR Code Settings */}
+      <section
+        aria-label="Payment QR Code"
+        className="rounded-2xl border border-[#DCE3EC] bg-white p-5 shadow-sm sm:p-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-base font-extrabold text-[#001F49]">
+            <QrCode className="h-5 w-5 text-[#00766B]" aria-hidden="true" />
+            <h2>Payment QR Code</h2>
+          </div>
+          <span
+            className={`rounded-full px-3 py-1 text-xs font-bold ${
+              venue.hasCustomPaymentQr
+                ? "bg-[#E6F7F5] text-[#005E55]"
+                : "bg-slate-100 text-slate-700"
+            }`}
+          >
+            {venue.hasCustomPaymentQr
+              ? "Custom uploaded QR active"
+              : "Default venue GCash QR (/gcash-reference.jpeg)"}
+          </span>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-6 sm:grid-cols-12 sm:items-start">
+          <div className="flex flex-col items-center rounded-xl border border-[#DCE3EC] bg-[#F8FAFC] p-4 sm:col-span-4">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={qrPreviewUrl || venue.paymentQrUrl || "/gcash-reference.jpeg"}
+              alt="Venue payment QR code preview"
+              className="max-h-56 w-full max-w-[200px] rounded-lg border border-[#DCE3EC] bg-white object-contain p-1"
+            />
+            {qrPreviewUrl && (
+              <p className="mt-2 text-xs font-semibold text-[#005E55]">
+                Previewing selected replacement image
+              </p>
+            )}
+          </div>
+
+          <form onSubmit={handleUploadQr} className="space-y-4 sm:col-span-8">
+            <div>
+              <label htmlFor="vs-payment-qr-file" className="block text-sm font-bold text-[#001F49]">
+                Upload custom payment QR image (PNG, JPEG, or WEBP, max 5 MB)
+              </label>
+              <input
+                ref={qrInputRef}
+                id="vs-payment-qr-file"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={handleQrFileChange}
+                className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-[#DCE3EC] bg-white px-3 py-2 text-sm text-slate-800 file:mr-3 file:rounded-md file:border-0 file:bg-[#001F49] file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-white"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="submit"
+                disabled={qrBusy || !qrFile}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#00766B] px-5 text-sm font-bold text-white hover:bg-[#005E55] disabled:opacity-60"
+              >
+                {qrBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                <span>Upload payment QR</span>
+              </button>
+
+              {venue.hasCustomPaymentQr && (
+                <button
+                  type="button"
+                  disabled={qrBusy}
+                  onClick={() => void handleResetQr()}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#DCE3EC] bg-white px-4 text-sm font-bold text-[#001F49] hover:bg-slate-50 disabled:opacity-60"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>Reset to default GCash QR</span>
+                </button>
+              )}
+            </div>
+          </form>
+        </div>
+      </section>
 
       {/* Owner Provisioning CLI Note */}
       <section className="rounded-2xl border border-[#DCE3EC] bg-white p-5 shadow-sm">
@@ -313,7 +504,10 @@ export function SettingsWorkspace({
           Public admin registration is disabled by design. Use the repository CLI to provision or
           reset staff accounts (resetting a password automatically revokes active sessions):
         </p>
-        <pre className="mt-3 overflow-x-auto rounded-xl bg-[#001F49] p-4 text-xs text-slate-100">
+        <pre
+          tabIndex={0}
+          className="mt-3 overflow-x-auto rounded-xl bg-[#001F49] p-4 text-xs text-slate-100"
+        >
 {`npm run admin:provision -- --email staff@venue.com --name "Staff Name" --password "StrongPassword123!"
 npm run admin:reset-password -- --email staff@venue.com --password "NewStrongPassword123!"`}
         </pre>
@@ -322,7 +516,12 @@ npm run admin:reset-password -- --email staff@venue.com --password "NewStrongPas
       {/* Policy Version History */}
       <section className="rounded-2xl border border-[#DCE3EC] bg-white p-5 shadow-sm">
         <h2 className="text-lg font-extrabold text-[#001F49]">Policy Version History</h2>
-        <div className="mt-3 overflow-x-auto">
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label="Policy version history table"
+          className="mt-3 overflow-x-auto"
+        >
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-[#DCE3EC] bg-[#F8FAFC] text-[#001F49]">

@@ -3,7 +3,11 @@ import dotenv from "dotenv";
 import { DateTime } from "luxon";
 import { Pool } from "pg";
 import { PRD_DEFAULTS } from "../src/lib/config";
-import { createGuestBookingRequest, requestBookingCancellation } from "../src/lib/booking/service";
+import {
+  createGuestBookingRequest,
+  requestBookingCancellation,
+  uploadBookingReceipt,
+} from "../src/lib/booking/service";
 import {
   cancelBooking,
   confirmPendingBooking,
@@ -12,6 +16,11 @@ import {
 import { getPublicAvailability } from "../src/lib/booking/availability";
 import { sweepAllExpiredPendingBookings } from "../src/lib/booking/expiry";
 import type { AdminSessionContext } from "../src/lib/auth/admin";
+
+const SOAK_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+  "base64",
+);
 
 dotenv.config({ path: ".env.local" });
 dotenv.config();
@@ -115,10 +124,15 @@ async function main() {
         );
         if (cancelled.status === "CANCELLED") cancels++;
       } else if (cycles % 3 === 1) {
-        const confirmed = await confirmPendingBooking(pool, adminCtx, created.bookingId, 1);
+        await uploadBookingReceipt(pool, created.rawToken, {
+          buffer: SOAK_PNG,
+          originalFilename: "soak.png",
+          paymentReference: `SOAK-${cycles}`,
+        });
+        const confirmed = await confirmPendingBooking(pool, adminCtx, created.bookingId, 2);
         if (confirmed.status === "CONFIRMED") {
           confirms++;
-          await cancelBooking(pool, adminCtx, created.bookingId, 2, "Soak slot release");
+          await cancelBooking(pool, adminCtx, created.bookingId, 3, "Soak slot release");
           cancels++;
         }
       } else {

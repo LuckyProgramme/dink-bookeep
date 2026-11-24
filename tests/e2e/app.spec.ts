@@ -76,21 +76,69 @@ test.describe("DinkVision E2E & T11 UI/Accessibility Matrix", () => {
     await page.getByRole("button", { name: "Request booking" }).click();
     await page.waitForURL("**/booking/status");
 
-    await expect(page.getByText("Pending approval")).toBeVisible();
-    await expect(page.getByText("Request submitted")).toBeVisible();
+    await expect(page.getByText("Awaiting payment receipt")).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Complete payment & upload receipt" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("list", { name: "Booking progress" }).getByText("Upload payment receipt"),
+    ).toBeVisible();
     await expect(page.getByText(/Asia\/Manila/).first()).toBeVisible();
-    await expect(page.getByText(/Hold expires:/)).toBeVisible();
+    await expect(page.getByText(/Temporary hold expires:/)).toBeVisible();
+    await expect(page.getByText("Payment instructions", { exact: true })).toBeVisible();
+
+    const desktopQrImg = page.locator('img[alt="DinkVision GCash payment QR code"]');
+    await expect(desktopQrImg).toBeVisible();
+    await expect
+      .poll(() =>
+        desktopQrImg.evaluate(
+          (el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0,
+        ),
+      )
+      .toBe(true);
+
+    await assertNoHorizontalOverflow(page, "Player Awaiting Receipt Desktop 1440px");
+    await assertNoSeriousA11yViolations(page, "Player Awaiting Receipt Desktop 1440px");
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, "09-player-awaiting-receipt-status.png"),
+      fullPage: true,
+    });
 
     const refText = await page.locator("text=/DV-\\d+/").first().innerText();
     const reference = refText.match(/DV-\d+/)?.[0] ?? "";
     expect(reference).toMatch(/^DV-\d+$/);
 
+    // Upload GCash payment receipt screenshot -> transitions to Pending approval
+    const sampleReceiptPath = path.resolve(process.cwd(), "public/gcash-reference.jpeg");
+    await page.locator("#dv-receipt-file").setInputFiles(sampleReceiptPath);
+    await expect(page.locator('img[alt="Selected payment receipt preview"]')).toBeVisible();
+    await page.locator("#dv-payment-ref").fill("GCash Ref # 2026-8899-1122");
+    await page.getByRole("button", { name: "Submit payment receipt" }).click();
+
+    await expect(
+      page.getByRole("heading", { name: "Receipt received — pending approval" }),
+    ).toBeVisible();
+    await expect(page.getByText("Pending approval", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("GCash Ref # 2026-8899-1122")).toBeVisible();
+
+    const desktopReceiptImg = page.locator('img[alt*="Payment receipt screenshot for"]');
+    await expect(desktopReceiptImg).toBeVisible();
+    await expect
+      .poll(() =>
+        desktopReceiptImg.evaluate(
+          (el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0,
+        ),
+      )
+      .toBe(true);
+    await assertNoSeriousA11yViolations(page, "Player Pending Receipt Uploaded Desktop 1440px");
+
     // Request cancellation from private status page (retains allocation)
     await page.getByRole("button", { name: "Request cancellation" }).click();
     await expect(page.getByText(/Cancellation requested — awaits admin action/i)).toBeVisible();
 
-    // Verify captured email in Mailpit within 15s (worker delivery)
-    let mailFound = false;
+    // Verify captured emails in Mailpit within 15s (player + admin receipt alert)
+    let playerMailFound = false;
+    let adminReceiptMailFound = false;
     for (let attempt = 0; attempt < 20; attempt++) {
       const mpRes = await request.get(MAILPIT_API);
       if (mpRes.ok()) {
@@ -104,13 +152,24 @@ test.describe("DinkVision E2E & T11 UI/Accessibility Matrix", () => {
               m.To?.some((t) => t.Address === "elena.e2e@example.test"),
           )
         ) {
-          mailFound = true;
-          break;
+          playerMailFound = true;
         }
+        if (
+          mpJson.messages?.some(
+            (m) =>
+              m.Subject?.includes(reference) &&
+              m.Subject?.toLowerCase().includes("receipt") &&
+              m.To?.some((t) => t.Address === "desk@dinkvision.local"),
+          )
+        ) {
+          adminReceiptMailFound = true;
+        }
+        if (playerMailFound && adminReceiptMailFound) break;
       }
       await page.waitForTimeout(750);
     }
-    expect(mailFound, `Mailpit email for ${reference}`).toBe(true);
+    expect(playerMailFound, `Mailpit player email for ${reference}`).toBe(true);
+    expect(adminReceiptMailFound, `Mailpit admin receipt alert for ${reference}`).toBe(true);
 
     // 2. Tablet 768px Check
     await page.setViewportSize({ width: 768, height: 1024 });
@@ -138,7 +197,20 @@ test.describe("DinkVision E2E & T11 UI/Accessibility Matrix", () => {
     await page.getByRole("button", { name: "Request booking" }).click();
     await page.waitForURL("**/booking/status");
 
+    await expect(
+      page.getByRole("heading", { name: "Complete payment & upload receipt" }),
+    ).toBeVisible();
+    await assertNoHorizontalOverflow(page, "Player Awaiting Status Mobile 360px");
+
+    await page.locator("#dv-receipt-file").setInputFiles(sampleReceiptPath);
+    await page.locator("#dv-payment-ref").fill("GCash Mobile Ref # 3601");
+    await page.getByRole("button", { name: "Submit payment receipt" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Receipt received — pending approval" }),
+    ).toBeVisible();
+
     await assertNoHorizontalOverflow(page, "Player Status Mobile 360px");
+    await assertNoSeriousA11yViolations(page, "Player Status Mobile 360px");
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, "03-player-pending-status-mobile.png"),
       fullPage: true,
@@ -218,8 +290,35 @@ test.describe("DinkVision E2E & T11 UI/Accessibility Matrix", () => {
       fullPage: true,
     });
 
-    // Confirm top pending request in queue & add a manual walk-in booking
+    // Open Elena's uploaded receipt inside BookingDetailModal and verify preview + controls
     const queue = page.getByRole("complementary", { name: "Pending requests queue" });
+    await expect(queue.getByText("Receipt attached").first()).toBeVisible();
+    await queue.getByRole("button", { name: `View receipt for ${reference}` }).click();
+
+    const detailModal = page.getByRole("dialog", { name: "Booking details" });
+    const receiptSection = detailModal.getByRole("region", { name: "Payment receipt proof" });
+    await expect(receiptSection).toBeVisible();
+    await expect(receiptSection.getByText("GCash Ref # 2026-8899-1122")).toBeVisible();
+    await expect(detailModal.getByRole("link", { name: /Open full resolution/i })).toBeVisible();
+    await expect(detailModal.getByRole("button", { name: /Request new receipt/i })).toBeVisible();
+
+    const modalReceiptImg = detailModal.locator(`img[alt="Payment receipt screenshot for ${reference}"]`);
+    await expect(modalReceiptImg).toBeVisible();
+    await expect
+      .poll(() =>
+        modalReceiptImg.evaluate(
+          (el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0,
+        ),
+      )
+      .toBe(true);
+    await assertNoSeriousA11yViolations(page, "Admin Receipt Review Modal 1440px");
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, "10-admin-receipt-review-modal.png"),
+      fullPage: true,
+    });
+    await page.getByRole("button", { name: "Close booking details" }).click();
+
+    // Confirm top pending request in queue & add a manual walk-in booking
     await queue.getByRole("button", { name: "Confirm" }).first().click();
 
     await page.getByRole("button", { name: "Add booking" }).click();
@@ -264,5 +363,20 @@ test.describe("DinkVision E2E & T11 UI/Accessibility Matrix", () => {
       path: path.join(SCREENSHOT_DIR, "08-admin-overview-notifications-audit.png"),
       fullPage: true,
     });
+
+    // 8. Admin Settings Payment Instructions & QR Verification
+    await page.goto("/admin/settings", { waitUntil: "networkidle" });
+    await expect(page.getByLabel(/Payment instructions/i)).toBeVisible();
+    const settingsQrImg = page.locator('img[alt="Venue payment QR code preview"]');
+    await expect(settingsQrImg).toBeVisible();
+    await expect
+      .poll(() =>
+        settingsQrImg.evaluate(
+          (el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0,
+        ),
+      )
+      .toBe(true);
+    await assertNoHorizontalOverflow(page, "Admin Settings 1440px");
+    await assertNoSeriousA11yViolations(page, "Admin Settings 1440px");
   });
 });

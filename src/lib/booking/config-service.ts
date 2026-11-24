@@ -13,6 +13,7 @@ import {
   toVenueDateTime,
 } from "@/lib/time";
 import type { AdminSessionContext } from "@/lib/auth/admin";
+import { type AllowedImageMime, validateImageBuffer } from "@/lib/image-validation";
 import { expireDuePendingBookingsForCourts } from "./expiry";
 import { getPrimaryVenue } from "./policy";
 
@@ -68,6 +69,7 @@ export async function updateVenueSettingsAdmin(
     holdDurationMinutes: number;
     approvalServiceHoursNote: string;
     adminNotificationEmail: string;
+    paymentInstructions: string;
     retentionDays: number | null;
   },
   nowOverride?: Date,
@@ -122,7 +124,7 @@ export async function updateVenueSettingsAdmin(
         `SELECT b.id, b.reference, b.court_id, c.name AS court_name, b.status, b.starts_at, b.ends_at
          FROM bookings b
          JOIN courts c ON c.id = b.court_id
-         WHERE b.venue_id = $1 AND b.status IN ('PENDING', 'CONFIRMED') AND b.ends_at > $2`,
+         WHERE b.venue_id = $1 AND b.status IN ('AWAITING_PAYMENT_PROOF', 'PENDING', 'CONFIRMED') AND b.ends_at > $2`,
         [current.id, now],
       );
       const conflicts: ScheduleConflictItem[] = activeBookings.rows
@@ -163,10 +165,11 @@ export async function updateVenueSettingsAdmin(
            hold_duration_minutes = $9,
            approval_service_hours_note = $10,
            admin_notification_email = $11,
-           retention_days = $12,
-           policy_version = $13,
-           row_version = $14,
-           updated_at = $15
+           payment_instructions = $12,
+           retention_days = $13,
+           policy_version = $14,
+           row_version = $15,
+           updated_at = $16
        WHERE id = $1`,
       [
         current.id,
@@ -180,6 +183,7 @@ export async function updateVenueSettingsAdmin(
         input.holdDurationMinutes,
         input.approvalServiceHoursNote,
         input.adminNotificationEmail,
+        input.paymentInstructions,
         input.retentionDays,
         nextPolicyVersion,
         nextRowVersion,
@@ -196,6 +200,7 @@ export async function updateVenueSettingsAdmin(
       bookingWindowDays: input.bookingWindowDays,
       minNoticeMinutes: input.minNoticeMinutes,
       holdDurationMinutes: input.holdDurationMinutes,
+      paymentInstructions: input.paymentInstructions,
       retentionDays: input.retentionDays,
     };
 
@@ -222,6 +227,92 @@ export async function updateVenueSettingsAdmin(
 
     return getPrimaryVenue(client);
   }, pool);
+}
+
+export async function uploadVenuePaymentQrAdmin(
+  pool: Pool = getPool(),
+  admin: AdminSessionContext,
+  input: { buffer: Buffer; originalFilename: string },
+) {
+  const validated = validateImageBuffer(input.buffer, input.originalFilename);
+  return withTransaction(async (client) => {
+    const venue = await getPrimaryVenue(client);
+    await client.query(
+      `UPDATE venues
+       SET payment_qr_mime = $2,
+           payment_qr_data = $3,
+           payment_qr_updated_at = now(),
+           row_version = row_version + 1,
+           updated_at = now()
+       WHERE id = $1`,
+      [venue.id, validated.mimeType, validated.buffer],
+    );
+
+    await writeAuditEvent(client, {
+      actorType: "ADMIN",
+      actorId: admin.adminUserId,
+      actorLabel: admin.email,
+      entityType: "venue",
+      entityId: venue.id,
+      action: "VENUE_PAYMENT_QR_UPDATED",
+      newValue: {
+        mimeType: validated.mimeType,
+        sizeBytes: validated.sizeBytes,
+        sha256Hex: validated.sha256Hex,
+      },
+    });
+
+    return getPrimaryVenue(client);
+  }, pool);
+}
+
+export async function resetVenuePaymentQrAdmin(
+  pool: Pool = getPool(),
+  admin: AdminSessionContext,
+) {
+  return withTransaction(async (client) => {
+    const venue = await getPrimaryVenue(client);
+    await client.query(
+      `UPDATE venues
+       SET payment_qr_mime = NULL,
+           payment_qr_data = NULL,
+           payment_qr_url = '/gcash-reference.jpeg',
+           payment_qr_updated_at = now(),
+           row_version = row_version + 1,
+           updated_at = now()
+       WHERE id = $1`,
+      [venue.id],
+    );
+
+    await writeAuditEvent(client, {
+      actorType: "ADMIN",
+      actorId: admin.adminUserId,
+      actorLabel: admin.email,
+      entityType: "venue",
+      entityId: venue.id,
+      action: "VENUE_PAYMENT_QR_RESET",
+      newValue: { paymentQrUrl: "/gcash-reference.jpeg" },
+    });
+
+    return getPrimaryVenue(client);
+  }, pool);
+}
+
+export async function getVenueCustomPaymentQrBinary(
+  pool: Pool = getPool(),
+): Promise<{ fileData: Buffer; mimeType: AllowedImageMime } | null> {
+  const res = await pool.query<{
+    payment_qr_data: Buffer | null;
+    payment_qr_mime: AllowedImageMime | null;
+  }>(`SELECT payment_qr_data, payment_qr_mime FROM venues ORDER BY created_at ASC LIMIT 1`);
+  const row = res.rows[0];
+  if (!row || !row.payment_qr_data || !row.payment_qr_mime) {
+    return null;
+  }
+  return {
+    fileData: row.payment_qr_data,
+    mimeType: row.payment_qr_mime,
+  };
 }
 
 export async function listCourtsAdmin(pool: Pool = getPool()) {
@@ -392,7 +483,7 @@ export async function updateCourtAdmin(
         `SELECT id, reference, status, starts_at, ends_at
          FROM bookings
          WHERE court_id = $1
-           AND status IN ('PENDING', 'CONFIRMED')
+           AND status IN ('AWAITING_PAYMENT_PROOF', 'PENDING', 'CONFIRMED')
            AND ends_at > $2
          ORDER BY starts_at ASC`,
         [courtId, now],
@@ -431,7 +522,7 @@ export async function updateCourtAdmin(
         `SELECT id, reference, status, starts_at, ends_at
          FROM bookings
          WHERE court_id = $1
-           AND status IN ('PENDING', 'CONFIRMED')
+           AND status IN ('AWAITING_PAYMENT_PROOF', 'PENDING', 'CONFIRMED')
            AND ends_at > $2
          ORDER BY starts_at ASC`,
         [courtId, now],
@@ -829,7 +920,7 @@ export async function createSpecialClosureAdmin(
          FROM bookings b
          JOIN courts c ON c.id = b.court_id
          WHERE b.court_id = ANY($1::uuid[])
-           AND b.status IN ('PENDING', 'CONFIRMED')
+           AND b.status IN ('AWAITING_PAYMENT_PROOF', 'PENDING', 'CONFIRMED')
            AND b.starts_at < $3
            AND b.ends_at > $2
          ORDER BY b.starts_at ASC`,

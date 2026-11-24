@@ -21,6 +21,7 @@ export interface OverviewInitialData {
     serverNowIso: string;
     metrics: {
       pendingCount: number;
+      awaitingReceiptCount: number;
       confirmedToday: number;
       cancellationRequests: number;
       failedNotifications: number;
@@ -210,9 +211,12 @@ export function OverviewWorkspace({ initialData }: { initialData: OverviewInitia
       {/* Summary Metrics */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl border border-[#DCE3EC] bg-white p-4 shadow-sm">
-          <p className="text-xs font-semibold text-slate-600">Unexpired pending requests</p>
+          <p className="text-xs font-semibold text-slate-600">Pending approval requests</p>
           <p className="mt-1 text-2xl font-extrabold text-[#001F49]">
             {data.overview.metrics.pendingCount}
+          </p>
+          <p className="mt-0.5 text-xs font-medium text-slate-600">
+            {data.overview.metrics.awaitingReceiptCount} awaiting receipt upload
           </p>
         </div>
         <div className="rounded-2xl border border-[#DCE3EC] bg-white p-4 shadow-sm">

@@ -28,12 +28,25 @@ export function isNotificationStale(
 ): boolean {
   switch (eventType) {
     case "BOOKING_SUBMITTED":
+      return (
+        currentBookingStatus === "DECLINED" ||
+        currentBookingStatus === "CANCELLED" ||
+        currentBookingStatus === "EXPIRED"
+      );
+    case "RECEIPT_UPLOADED":
+    case "RECEIPT_UPLOADED_ADMIN":
       return currentBookingStatus !== "PENDING";
+    case "RECEIPT_REUPLOAD_REQUESTED":
+      return currentBookingStatus !== "AWAITING_PAYMENT_PROOF";
     case "BOOKING_CONFIRMED":
       return currentBookingStatus !== "CONFIRMED";
     case "BOOKING_RESCHEDULED":
     case "CANCELLATION_REQUESTED":
-      return currentBookingStatus !== "PENDING" && currentBookingStatus !== "CONFIRMED";
+      return (
+        currentBookingStatus !== "AWAITING_PAYMENT_PROOF" &&
+        currentBookingStatus !== "PENDING" &&
+        currentBookingStatus !== "CONFIRMED"
+      );
     case "BOOKING_DECLINED":
     case "BOOKING_CANCELLED":
     case "BOOKING_EXPIRED":

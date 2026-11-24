@@ -3,6 +3,7 @@ import { getPool, lockCourts, withTransaction } from "@/lib/db";
 import { writeAuditEvent } from "@/lib/audit";
 import { buildNotificationSubject, type EmailTemplatePayload } from "@/lib/email/templates";
 import { getServerNow } from "@/lib/time";
+import type { BookingStatus } from "./types";
 
 interface ExpiredBookingRow {
   id: string;
@@ -13,6 +14,7 @@ interface ExpiredBookingRow {
   reference: string;
   customer_name: string;
   customer_email: string;
+  status: BookingStatus;
   starts_at: Date;
   ends_at: Date;
   expires_at: Date;
@@ -20,8 +22,8 @@ interface ExpiredBookingRow {
 }
 
 /**
- * Releases expired PENDING holds for already-locked courts inside an active transaction.
- * Uses strict server time comparison: expires_at <= now.
+ * Releases expired AWAITING_PAYMENT_PROOF (or legacy PENDING) holds for already-locked courts
+ * inside an active transaction. Uses strict server time comparison: expires_at <= now.
  */
 export async function expireDuePendingBookingsForCourts(
   client: PoolClient,
@@ -42,6 +44,7 @@ export async function expireDuePendingBookingsForCourts(
        b.reference,
        b.customer_name,
        b.customer_email,
+       b.status,
        b.starts_at,
        b.ends_at,
        b.expires_at,
@@ -50,7 +53,8 @@ export async function expireDuePendingBookingsForCourts(
      JOIN courts c ON c.id = b.court_id
      JOIN venues v ON v.id = b.venue_id
      WHERE b.court_id = ANY($1::uuid[])
-       AND b.status = 'PENDING'
+       AND b.status IN ('AWAITING_PAYMENT_PROOF', 'PENDING')
+       AND b.expires_at IS NOT NULL
        AND b.expires_at <= $2
      ORDER BY b.expires_at ASC, b.id ASC
      FOR UPDATE OF b`,
@@ -85,7 +89,7 @@ export async function expireDuePendingBookingsForCourts(
       entityId: row.id,
       bookingId: row.id,
       action: "BOOKING_EXPIRED",
-      previousValue: { status: "PENDING", rowVersion: row.row_version },
+      previousValue: { status: row.status, rowVersion: row.row_version },
       newValue: { status: "EXPIRED", rowVersion: newVersion },
       metadata: {
         reference: row.reference,
@@ -126,7 +130,7 @@ export async function expireDuePendingBookingsForCourts(
 }
 
 /**
- * Worker sweep: discovers any courts with expired pending bookings, locks them in
+ * Worker sweep: discovers any courts with expired holds, locks them in
  * deterministic ascending court-ID order, and expires due holds safely.
  */
 export async function sweepAllExpiredPendingBookings(
@@ -137,7 +141,8 @@ export async function sweepAllExpiredPendingBookings(
   const candidateCourts = await pool.query<{ court_id: string }>(
     `SELECT DISTINCT court_id
      FROM bookings
-     WHERE status = 'PENDING'
+     WHERE status IN ('AWAITING_PAYMENT_PROOF', 'PENDING')
+       AND expires_at IS NOT NULL
        AND expires_at <= $1
      ORDER BY court_id ASC`,
     [now],

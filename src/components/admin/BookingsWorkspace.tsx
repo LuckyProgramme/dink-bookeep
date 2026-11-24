@@ -36,6 +36,7 @@ export interface AdminBookingsViewData {
   serverNowIso: string;
   kpis: {
     pendingCount: number;
+    awaitingReceiptCount: number;
     confirmedSelectedDayCount: number;
     bookedHoursSelectedDay: number;
     courtsAvailableNow: number;
@@ -194,6 +195,9 @@ export function BookingsWorkspace({
           <div>
             <p className="text-xs font-semibold text-slate-600">Pending requests</p>
             <p className="text-2xl font-extrabold text-[#001F49]">{data.kpis.pendingCount}</p>
+            <p className="text-xs font-medium text-slate-600">
+              {data.kpis.awaitingReceiptCount} awaiting receipt
+            </p>
           </div>
         </div>
 
@@ -417,6 +421,7 @@ export function BookingsWorkspace({
               className="min-h-[44px] rounded-xl border border-[#DCE3EC] bg-white px-3 text-sm font-medium text-[#001F49]"
             >
               <option value="ALL">All statuses</option>
+              <option value="AWAITING_PAYMENT_PROOF">Awaiting payment receipt</option>
               <option value="PENDING">Pending approval</option>
               <option value="CONFIRMED">Confirmed</option>
               <option value="COMPLETED">Completed</option>
@@ -498,13 +503,16 @@ export function BookingsWorkspace({
                             <td key={court.id} className="px-2 py-1.5 align-top">
                               <div className="space-y-1.5">
                                 {cellBookings.map((b) => {
+                                  const isAwaiting = b.status === "AWAITING_PAYMENT_PROOF";
                                   const isPending = b.status === "PENDING";
                                   const isConfirmed = b.status === "CONFIRMED";
                                   const cardTone = isConfirmed
                                     ? "bg-[#00766B] text-white"
                                     : isPending
                                       ? "border border-amber-400 bg-amber-100 text-amber-950"
-                                      : "bg-[#001F49] text-white";
+                                      : isAwaiting
+                                        ? "border border-indigo-300 bg-indigo-100 text-indigo-950"
+                                        : "bg-[#001F49] text-white";
 
                                   return (
                                     <button
@@ -521,9 +529,11 @@ export function BookingsWorkspace({
                                       </div>
                                       <div className="mt-0.5 text-[11px] opacity-95">
                                         {formatClientTimeRange(b.startsAtIso, b.endsAtIso, tz)} •{" "}
-                                        {b.status === "PENDING"
-                                          ? "Pending approval"
-                                          : b.status}
+                                        {isAwaiting
+                                          ? "Awaiting receipt"
+                                          : isPending
+                                            ? "Pending approval"
+                                            : b.status}
                                       </div>
                                     </button>
                                   );
@@ -649,6 +659,10 @@ export function BookingsWorkspace({
               <span>Confirmed</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
+              <span className="h-3.5 w-3.5 rounded border border-indigo-300 bg-indigo-100" />
+              <span>Awaiting receipt</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
               <span className="h-3.5 w-3.5 rounded border border-amber-400 bg-amber-100" />
               <span>Pending approval</span>
             </span>
@@ -712,6 +726,41 @@ export function BookingsWorkspace({
                       <p className="mt-1.5 flex items-center gap-1 text-xs font-bold text-amber-800">
                         <Clock className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Hold expires {formatClientVenueDateTime(item.expiresAtIso, tz)}</span>
+                      </p>
+                    )}
+
+                    {item.currentReceipt ? (
+                      <div className="mt-2.5 flex items-center gap-2.5 rounded-lg border border-[#DCE3EC] bg-white p-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedBookingId(item.id)}
+                          className="shrink-0 overflow-hidden rounded border border-[#DCE3EC]"
+                          aria-label={`View receipt for ${item.reference}`}
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={`/api/admin/bookings/${item.id}/receipt?receiptId=${encodeURIComponent(item.currentReceipt.id)}`}
+                            alt={`Receipt thumbnail for ${item.reference}`}
+                            className="h-11 w-11 object-cover"
+                          />
+                        </button>
+                        <div className="min-w-0 flex-1 text-xs">
+                          <p className="font-bold text-[#005E55]">Receipt attached</p>
+                          <p className="truncate text-slate-600">
+                            {item.currentReceipt.paymentReference ?? item.currentReceipt.originalFilename}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedBookingId(item.id)}
+                          className="shrink-0 rounded-md border border-[#DCE3EC] px-2 py-1 text-xs font-semibold text-[#001F49] hover:bg-slate-50"
+                        >
+                          View
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="mt-2 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-700">
+                        No receipt uploaded yet
                       </p>
                     )}
 

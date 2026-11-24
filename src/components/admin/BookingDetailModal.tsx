@@ -7,20 +7,35 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock,
+  ExternalLink,
+  FileImage,
   Loader2,
   Mail,
   Phone,
+  Receipt,
   RefreshCw,
   User,
   X,
 } from "lucide-react";
-import type { BookingSummaryAdmin, NotificationEventType, NotificationStatus } from "@/lib/booking/types";
+import type {
+  BookingReceiptSummary,
+  BookingSummaryAdmin,
+  NotificationEventType,
+  NotificationStatus,
+} from "@/lib/booking/types";
 import { adminFetch, ClientApiError } from "@/lib/client/admin-api";
 import { formatClientTimeRange, formatClientVenueDate, formatClientVenueDateTime } from "@/lib/client/format";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 interface BookingDetailPayload {
   booking: BookingSummaryAdmin;
+  receipts: BookingReceiptSummary[];
   history: Array<{
     id: string;
     occurredAtIso: string;
@@ -70,7 +85,7 @@ export function BookingDetailModal({
 
   // Sub-action forms
   const [activeForm, setActiveForm] = useState<
-    null | "decline" | "cancel" | "reschedule" | "undo-checkin"
+    null | "decline" | "cancel" | "reschedule" | "undo-checkin" | "request-receipt" | "override-confirm"
   >(null);
   const [reason, setReason] = useState("");
   const [reschedCourtId, setReschedCourtId] = useState("");
@@ -161,10 +176,20 @@ export function BookingDetailModal({
   const endsMs = b ? new Date(b.endsAtIso).getTime() : 0;
   const expiresMs = b?.expiresAtIso ? new Date(b.expiresAtIso).getTime() : 0;
 
-  const canConfirm = Boolean(b && b.status === "PENDING" && nowMs < expiresMs);
-  const canDecline = Boolean(b && b.status === "PENDING");
+  const canConfirm = Boolean(
+    b && b.status === "PENDING" && (!b.expiresAtIso || nowMs < expiresMs),
+  );
+  const canOverrideConfirm = Boolean(
+    b && b.status === "AWAITING_PAYMENT_PROOF" && b.expiresAtIso && nowMs < expiresMs,
+  );
+  const canRequestNewReceipt = Boolean(b && b.status === "PENDING");
+  const canDecline = Boolean(
+    b && (b.status === "AWAITING_PAYMENT_PROOF" || b.status === "PENDING"),
+  );
   const canCancelOrReschedule = Boolean(
-    b && (b.status === "PENDING" || b.status === "CONFIRMED") && nowMs < startsMs,
+    b &&
+      (b.status === "AWAITING_PAYMENT_PROOF" || b.status === "PENDING" || b.status === "CONFIRMED") &&
+      nowMs < startsMs,
   );
   const canCheckIn = Boolean(b && b.status === "CONFIRMED" && !b.checkedInAtIso);
   const canUndoCheckIn = Boolean(b && b.status === "CONFIRMED" && b.checkedInAtIso);
@@ -270,7 +295,7 @@ export function BookingDetailModal({
                     <p className="font-semibold">
                       {formatClientTimeRange(b.startsAtIso, b.endsAtIso, timezone)} ({timezone})
                     </p>
-                    {b.expiresAtIso && b.status === "PENDING" && (
+                    {b.expiresAtIso && (b.status === "AWAITING_PAYMENT_PROOF" || b.status === "PENDING") && (
                       <p className="text-xs font-semibold text-amber-800">
                         Hold expires: {formatClientVenueDateTime(b.expiresAtIso, timezone)}
                       </p>
@@ -307,6 +332,119 @@ export function BookingDetailModal({
                   </div>
                 )}
 
+                {/* Payment Receipt Proof */}
+                {(() => {
+                  const receipts = detail?.receipts ?? [];
+                  const currentReceipt =
+                    receipts.find((r) => r.isCurrent) ?? b.currentReceipt ?? receipts[0] ?? null;
+                  const superseded = receipts.filter((r) => !currentReceipt || r.id !== currentReceipt.id);
+
+                  return (
+                    <section
+                      aria-label="Payment receipt proof"
+                      className="space-y-3 border-t border-[#DCE3EC] pt-4"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-500">
+                          <FileImage className="h-3.5 w-3.5 text-[#00766B]" aria-hidden="true" />
+                          <span>Payment receipt &amp; proof</span>
+                        </h3>
+                        {receipts.length > 0 && (
+                          <span className="rounded-full bg-[#E6F7F5] px-2 py-0.5 text-xs font-bold text-[#005E55]">
+                            {receipts.length} upload{receipts.length === 1 ? "" : "s"}
+                          </span>
+                        )}
+                      </div>
+
+                      {!currentReceipt ? (
+                        <div className="rounded-xl border border-dashed border-[#DCE3EC] bg-slate-50 p-3.5 text-xs text-slate-600">
+                          No payment receipt uploaded yet.
+                          {b.status === "AWAITING_PAYMENT_PROOF"
+                            ? " Waiting for the player to upload a screenshot (or staff can override below)."
+                            : ""}
+                        </div>
+                      ) : (
+                        <div className="rounded-xl border border-[#DCE3EC] bg-[#F8FAFC] p-3.5">
+                          <a
+                            href={`/api/admin/bookings/${b.id}/receipt?receiptId=${encodeURIComponent(currentReceipt.id)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block overflow-hidden rounded-lg border border-[#DCE3EC] bg-white p-1.5 hover:border-[#00766B]"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={`/api/admin/bookings/${b.id}/receipt?receiptId=${encodeURIComponent(currentReceipt.id)}`}
+                              alt={`Payment receipt screenshot for ${b.reference}`}
+                              className="max-h-72 w-full rounded object-contain bg-slate-100"
+                            />
+                          </a>
+
+                          <div className="mt-3 flex flex-wrap items-start justify-between gap-2 text-xs text-slate-700">
+                            <div className="min-w-0 space-y-0.5">
+                              <p className="truncate font-bold text-[#001F49]">
+                                {currentReceipt.originalFilename}
+                              </p>
+                              <p>
+                                Uploaded{" "}
+                                {formatClientVenueDateTime(currentReceipt.uploadedAtIso, timezone)} (
+                                {formatBytes(currentReceipt.sizeBytes)})
+                              </p>
+                              {currentReceipt.paymentReference && (
+                                <p>
+                                  Payment ref / note:{" "}
+                                  <span className="font-semibold text-[#001F49]">
+                                    {currentReceipt.paymentReference}
+                                  </span>
+                                </p>
+                              )}
+                            </div>
+
+                            <a
+                              href={`/api/admin/bookings/${b.id}/receipt?receiptId=${encodeURIComponent(currentReceipt.id)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-[#DCE3EC] bg-white px-2.5 text-xs font-semibold text-[#001F49] hover:bg-slate-100"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Open full resolution</span>
+                            </a>
+                          </div>
+
+                          {superseded.length > 0 && (
+                            <div className="mt-3 border-t border-[#DCE3EC] pt-2.5">
+                              <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                                Earlier uploads ({superseded.length})
+                              </p>
+                              <ul className="mt-1.5 space-y-1 text-xs">
+                                {superseded.map((r) => (
+                                  <li
+                                    key={r.id}
+                                    className="flex items-center justify-between gap-2 rounded bg-white px-2.5 py-1.5"
+                                  >
+                                    <span className="truncate text-slate-700">
+                                      {formatClientVenueDateTime(r.uploadedAtIso, timezone)} —{" "}
+                                      {r.originalFilename}
+                                      {r.paymentReference ? ` (${r.paymentReference})` : ""}
+                                    </span>
+                                    <a
+                                      href={`/api/admin/bookings/${b.id}/receipt?receiptId=${encodeURIComponent(r.id)}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="shrink-0 font-semibold text-[#00766B] hover:underline"
+                                    >
+                                      View
+                                    </a>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })()}
+
                 {/* Valid Actions */}
                 <div className="space-y-3 border-t border-[#DCE3EC] pt-4">
                   <p className="text-xs font-bold uppercase tracking-wide text-slate-500">
@@ -327,6 +465,36 @@ export function BookingDetailModal({
                         {busyAction === "confirm" && <Loader2 className="h-4 w-4 animate-spin" />}
                         <CheckCircle2 className="h-4 w-4" />
                         <span>Confirm booking</span>
+                      </button>
+                    )}
+
+                    {canRequestNewReceipt && (
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => {
+                          setActiveForm("request-receipt");
+                          setReason("");
+                        }}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-4 text-sm font-bold text-indigo-950 hover:bg-indigo-100"
+                      >
+                        <Receipt className="h-4 w-4" />
+                        <span>Request new receipt</span>
+                      </button>
+                    )}
+
+                    {canOverrideConfirm && (
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => {
+                          setActiveForm("override-confirm");
+                          setReason("");
+                        }}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#00766B] bg-[#E6F7F5] px-4 text-sm font-bold text-[#005E55] hover:bg-[#d2f0ec]"
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                        <span>Confirm without receipt (override)</span>
                       </button>
                     )}
 
@@ -430,6 +598,8 @@ export function BookingDetailModal({
                     )}
 
                     {!canConfirm &&
+                      !canOverrideConfirm &&
+                      !canRequestNewReceipt &&
                       !canDecline &&
                       !canCancelOrReschedule &&
                       !canCheckIn &&
@@ -445,16 +615,27 @@ export function BookingDetailModal({
                   {/* Reason / Reschedule Subforms */}
                   {(activeForm === "decline" ||
                     activeForm === "cancel" ||
-                    activeForm === "undo-checkin") && (
+                    activeForm === "undo-checkin" ||
+                    activeForm === "request-receipt" ||
+                    activeForm === "override-confirm") && (
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
+                        if (activeForm === "override-confirm") {
+                          void runAction(activeForm, `/api/admin/bookings/${b.id}/confirm`, {
+                            rowVersion: b.rowVersion,
+                            overrideReason: reason,
+                          });
+                          return;
+                        }
                         const endpoint =
                           activeForm === "decline"
                             ? "decline"
                             : activeForm === "cancel"
                               ? "cancel"
-                              : "undo-check-in";
+                              : activeForm === "request-receipt"
+                                ? "request-receipt"
+                                : "undo-check-in";
                         void runAction(activeForm, `/api/admin/bookings/${b.id}/${endpoint}`, {
                           rowVersion: b.rowVersion,
                           reason,
@@ -467,7 +648,11 @@ export function BookingDetailModal({
                           ? "Player-visible decline reason"
                           : activeForm === "cancel"
                             ? "Cancellation reason"
-                            : "Audit reason to revert check-in"}
+                            : activeForm === "request-receipt"
+                              ? "Player-visible reason for requesting a new receipt"
+                              : activeForm === "override-confirm"
+                                ? "Audit override reason (confirming without uploaded receipt)"
+                                : "Audit reason to revert check-in"}
                       </label>
                       <input
                         id="dv-action-reason"
@@ -477,16 +662,32 @@ export function BookingDetailModal({
                         maxLength={300}
                         value={reason}
                         onChange={(e) => setReason(e.target.value)}
-                        placeholder="Enter reason (at least 3 characters)"
+                        placeholder={
+                          activeForm === "request-receipt"
+                            ? "e.g. Receipt image is cropped — please upload full GCash reference"
+                            : activeForm === "override-confirm"
+                              ? "e.g. Paid in cash at front desk"
+                              : "Enter reason (at least 3 characters)"
+                        }
                         className="min-h-[44px] w-full rounded-lg border border-[#DCE3EC] bg-white px-3 text-sm"
                       />
                       <div className="flex gap-2">
                         <button
                           type="submit"
                           disabled={busyAction !== null}
-                          className="inline-flex min-h-[44px] items-center rounded-xl bg-rose-700 px-4 text-sm font-bold text-white hover:bg-rose-800 disabled:opacity-60"
+                          className={`inline-flex min-h-[44px] items-center rounded-xl px-4 text-sm font-bold text-white disabled:opacity-60 ${
+                            activeForm === "override-confirm"
+                              ? "bg-[#00766B] hover:bg-[#005E55]"
+                              : activeForm === "request-receipt"
+                                ? "bg-[#001F49] hover:bg-[#001533]"
+                                : "bg-rose-700 hover:bg-rose-800"
+                          }`}
                         >
-                          Submit
+                          {activeForm === "override-confirm"
+                            ? "Confirm with override"
+                            : activeForm === "request-receipt"
+                              ? "Request new receipt"
+                              : "Submit"}
                         </button>
                         <button
                           type="button"

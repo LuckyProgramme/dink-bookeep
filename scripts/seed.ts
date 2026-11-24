@@ -1,9 +1,18 @@
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
 import { DateTime } from "luxon";
 import dotenv from "dotenv";
 import { Pool } from "pg";
 import { PRD_DEFAULTS } from "../src/lib/config";
 import { generateOpaqueToken, hashPassword, sha256Hex } from "../src/lib/crypto";
 import { writeAuditEvent } from "../src/lib/audit";
+
+// Minimal valid 1x1 PNG fallback in case public/gcash-reference.jpeg is absent
+const FALLBACK_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+  "base64",
+);
 
 dotenv.config({ path: ".env.local" });
 dotenv.config();
@@ -159,12 +168,21 @@ async function seed() {
         name: string;
         email: string;
         phone: string;
-        status: "PENDING" | "CONFIRMED" | "DECLINED" | "EXPIRED" | "CANCELLED" | "COMPLETED" | "NO_SHOW";
+        status:
+          | "AWAITING_PAYMENT_PROOF"
+          | "PENDING"
+          | "CONFIRMED"
+          | "DECLINED"
+          | "EXPIRED"
+          | "CANCELLED"
+          | "COMPLETED"
+          | "NO_SHOW";
         source: "GUEST_WEB" | "ADMIN_MANUAL";
         allocate: boolean;
         checkedIn?: boolean;
         cancelRequested?: boolean;
         reason?: string;
+        receiptRef?: string;
       }) => {
         const refRes = await client.query<{ seq: string }>(
           `SELECT nextval('booking_reference_seq')::text AS seq`,
@@ -174,7 +192,7 @@ async function seed() {
         const endsAt = toUtc(spec.day, spec.startHour + spec.durationHours);
         const now = new Date();
         const expiresAt =
-          spec.status === "PENDING"
+          spec.status === "AWAITING_PAYMENT_PROOF"
             ? new Date(Math.min(now.getTime() + 28 * 60_000, startsAt.getTime()))
             : spec.status === "EXPIRED"
               ? new Date(now.getTime() - 3600_000)
@@ -233,6 +251,31 @@ async function seed() {
            VALUES ($1, $2, $3)`,
           [bookingId, sha256Hex(rawToken), new Date(endsAt.getTime() + 30 * 86_400_000)],
         );
+
+        if (spec.receiptRef) {
+          const samplePath = path.join(process.cwd(), "public", "gcash-reference.jpeg");
+          const hasSampleJpeg = fs.existsSync(samplePath);
+          const fileData = hasSampleJpeg ? fs.readFileSync(samplePath) : FALLBACK_PNG;
+          const mimeType = hasSampleJpeg ? "image/jpeg" : "image/png";
+          const filename = hasSampleJpeg ? "gcash-receipt-sample.jpeg" : "gcash-receipt-sample.png";
+          const shaHex = crypto.createHash("sha256").update(fileData).digest("hex");
+
+          await client.query(
+            `INSERT INTO booking_receipts (
+               booking_id, original_filename, mime_type, size_bytes,
+               sha256_hex, file_data, payment_reference, is_current
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, true)`,
+            [
+              bookingId,
+              filename,
+              mimeType,
+              fileData.byteLength,
+              shaHex,
+              fileData,
+              spec.receiptRef,
+            ],
+          );
+        }
 
         await writeAuditEvent(client, {
           actorType: spec.source === "ADMIN_MANUAL" ? "ADMIN" : "GUEST",
@@ -334,6 +377,7 @@ async function seed() {
         status: "PENDING",
         source: "GUEST_WEB",
         allocate: true,
+        receiptRef: "GCash Ref # 8842 1039 4412",
       });
       await insertBooking({
         courtIdx: 1,
@@ -359,6 +403,7 @@ async function seed() {
         status: "PENDING",
         source: "GUEST_WEB",
         allocate: true,
+        receiptRef: "GCash Ref # 7731 5502 1198",
       });
       await insertBooking({
         courtIdx: 0,
@@ -392,7 +437,7 @@ async function seed() {
         name: "Quinn De Leon",
         email: "quinn.deleon@example.test",
         phone: "+639171234509",
-        status: "PENDING",
+        status: "AWAITING_PAYMENT_PROOF",
         source: "GUEST_WEB",
         allocate: true,
       });

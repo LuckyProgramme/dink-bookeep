@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import { DateTime } from "luxon";
 import { NextRequest } from "next/server";
 import type { Pool } from "pg";
@@ -19,13 +20,16 @@ import { PRD_DEFAULTS } from "../../src/lib/config";
 import { hashPassword } from "../../src/lib/crypto";
 import { closeAllPools, getPool } from "../../src/lib/db";
 import { ConflictError, NotFoundError, ValidationError } from "../../src/lib/errors";
+import { MAX_IMAGE_UPLOAD_BYTES } from "../../src/lib/image-validation";
 import type { AdminSessionContext } from "../../src/lib/auth/admin";
 import { loginAdmin } from "../../src/lib/auth/admin";
 import { getPublicAvailability } from "../../src/lib/booking/availability";
 import {
   createGuestBookingRequest,
+  getPrivateBookingReceiptBinary,
   getPrivateBookingStatus,
   requestBookingCancellation,
+  uploadBookingReceipt,
 } from "../../src/lib/booking/service";
 import {
   cancelBooking,
@@ -34,8 +38,11 @@ import {
   confirmPendingBooking,
   createManualBooking,
   declinePendingBooking,
+  getAdminBookingDetail,
+  getAdminBookingReceiptBinary,
   getAdminBookingsView,
   markNoShowBooking,
+  requestReceiptReupload,
   rescheduleBooking,
   retryNotification,
   undoCheckInBooking,
@@ -43,16 +50,22 @@ import {
 import {
   createCourtBlockAdmin,
   createSpecialClosureAdmin,
+  resetVenuePaymentQrAdmin,
   updateCourtAdmin,
   updateVenueSettingsAdmin,
+  uploadVenuePaymentQrAdmin,
 } from "../../src/lib/booking/config-service";
 import type { EmailProvider } from "../../src/lib/email/provider";
 import { runExpiryCycle, runOutboxCycle } from "../../src/worker/processor";
 
-// Route handlers for T06 security matrix
+// Route handlers for T06 & T13 security matrix
+import * as PublicReceiptRoute from "../../src/app/api/public/bookings/receipt/route";
+import * as PublicPaymentQrRoute from "../../src/app/api/public/venue/payment-qr/route";
 import * as AdminOverviewRoute from "../../src/app/api/admin/overview/route";
 import * as AdminBookingsRoute from "../../src/app/api/admin/bookings/route";
 import * as AdminBookingDetailRoute from "../../src/app/api/admin/bookings/[id]/route";
+import * as AdminReceiptRoute from "../../src/app/api/admin/bookings/[id]/receipt/route";
+import * as AdminRequestReceiptRoute from "../../src/app/api/admin/bookings/[id]/request-receipt/route";
 import * as AdminConfirmRoute from "../../src/app/api/admin/bookings/[id]/confirm/route";
 import * as AdminDeclineRoute from "../../src/app/api/admin/bookings/[id]/decline/route";
 import * as AdminCancelRoute from "../../src/app/api/admin/bookings/[id]/cancel/route";
@@ -66,12 +79,18 @@ import * as AdminCourtPatchRoute from "../../src/app/api/admin/courts/[id]/route
 import * as AdminBlocksRoute from "../../src/app/api/admin/blocks/route";
 import * as AdminClosuresRoute from "../../src/app/api/admin/closures/route";
 import * as AdminSettingsRoute from "../../src/app/api/admin/settings/route";
+import * as AdminPaymentQrRoute from "../../src/app/api/admin/settings/payment-qr/route";
 import * as AdminNotificationsRoute from "../../src/app/api/admin/notifications/route";
 import * as AdminNotifRetryRoute from "../../src/app/api/admin/notifications/[id]/retry/route";
 import * as AdminAuditRoute from "../../src/app/api/admin/audit/route";
 
 // Fixed server reference instant: 2026-12-01 08:00:00 Asia/Manila (00:00:00Z)
 const BASE_NOW = new Date("2026-12-01T00:00:00.000Z");
+
+const TEST_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+  "base64",
+);
 
 function manilaIso(dateStr: string, hour: number, minute = 0): string {
   return DateTime.fromISO(`${dateStr}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00`, {
@@ -97,6 +116,7 @@ async function resetTestDatabase(): Promise<FixtureState> {
       notification_outbox,
       idempotency_keys,
       booking_private_tokens,
+      booking_receipts,
       allocations,
       bookings,
       court_blocks,
@@ -164,7 +184,7 @@ async function resetTestDatabase(): Promise<FixtureState> {
   };
 }
 
-describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
+describe("DinkVision PRD Regression Suite (T01-T13)", () => {
   beforeAll(async () => {
     await runMigrations(TEST_DB_URL);
     pool = getPool(TEST_DB_URL);
@@ -368,7 +388,15 @@ describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
       BASE_NOW,
     );
     const beforeExpiry = new Date(new Date(b1.expiresAtIso).getTime() - 1000);
-    const confirmed = await confirmPendingBooking(pool, fixture.admin, b1.bookingId, 1, beforeExpiry);
+    const b1Uploaded = await uploadBookingReceipt(
+      pool,
+      b1.rawToken,
+      { buffer: TEST_PNG, originalFilename: "t03-b1.png", paymentReference: "GCASH-T03" },
+      beforeExpiry,
+    );
+    expect(b1Uploaded.status).toBe("PENDING");
+    expect(b1Uploaded.expiresAtIso).toBeNull();
+    const confirmed = await confirmPendingBooking(pool, fixture.admin, b1.bookingId, 2, beforeExpiry);
     expect(confirmed.status).toBe("CONFIRMED");
 
     // Booking 2: attempt confirmation at EXACT expiresAt instant
@@ -387,7 +415,9 @@ describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
     );
     const exactExpiry = new Date(b2.expiresAtIso);
     await expect(
-      confirmPendingBooking(pool, fixture.admin, b2.bookingId, 1, exactExpiry),
+      confirmPendingBooking(pool, fixture.admin, b2.bookingId, 1, exactExpiry, {
+        overrideReason: "Test expiry guard",
+      }),
     ).rejects.toMatchObject({ status: 409 });
 
     // Booking 3: race confirmPendingBooking against runExpiryCycle at exact expiry
@@ -407,7 +437,9 @@ describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
     const afterExpiry = new Date(new Date(b3.expiresAtIso).getTime() + 5000);
 
     const [confirmRace, expiryRace] = await Promise.allSettled([
-      confirmPendingBooking(pool, fixture.admin, b3.bookingId, 1, afterExpiry),
+      confirmPendingBooking(pool, fixture.admin, b3.bookingId, 1, afterExpiry, {
+        overrideReason: "Test expiry race",
+      }),
       runExpiryCycle(pool, afterExpiry),
     ]);
 
@@ -493,7 +525,9 @@ describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
     expect(moved.expiresAtIso).toBe(a.expiresAtIso);
 
     // Confirm B and test simultaneous opposite cross-court moves (zero deadlocks!)
-    await confirmPendingBooking(pool, fixture.admin, b.bookingId, 1, BASE_NOW);
+    await confirmPendingBooking(pool, fixture.admin, b.bookingId, 1, BASE_NOW, {
+      overrideReason: "Cross-court test",
+    });
     const c = await createGuestBookingRequest(
       pool,
       {
@@ -577,7 +611,9 @@ describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
       "t05-idem-key-1",
       BASE_NOW,
     );
-    await confirmPendingBooking(pool, fixture.admin, b1.bookingId, 1, BASE_NOW);
+    await confirmPendingBooking(pool, fixture.admin, b1.bookingId, 1, BASE_NOW, {
+      overrideReason: "Test cancel req",
+    });
     const req1 = await requestBookingCancellation(pool, b1.rawToken, "Rain check", BASE_NOW);
     const req2 = await requestBookingCancellation(pool, b1.rawToken, "Duplicate click", BASE_NOW);
     expect(req1.alreadyRequested).toBe(false);
@@ -794,6 +830,26 @@ describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
         isMutation: false,
         call: (h) => AdminAuditRoute.GET(new NextRequest("http://localhost:3000/api/admin/audit", { headers: h })),
       },
+      {
+        name: "GET receipt",
+        isMutation: false,
+        call: (h) => AdminReceiptRoute.GET(new NextRequest(`http://localhost:3000/api/admin/bookings/${dummyId}/receipt`, { headers: h }), ctx),
+      },
+      {
+        name: "POST request-receipt",
+        isMutation: true,
+        call: (h) => AdminRequestReceiptRoute.POST(new NextRequest(`http://localhost:3000/api/admin/bookings/${dummyId}/request-receipt`, { method: "POST", headers: h, body: "{}" }), ctx),
+      },
+      {
+        name: "POST payment-qr",
+        isMutation: true,
+        call: (h) => AdminPaymentQrRoute.POST(new NextRequest("http://localhost:3000/api/admin/settings/payment-qr", { method: "POST", headers: h })),
+      },
+      {
+        name: "DELETE payment-qr",
+        isMutation: true,
+        call: (h) => AdminPaymentQrRoute.DELETE(new NextRequest("http://localhost:3000/api/admin/settings/payment-qr", { method: "DELETE", headers: h })),
+      },
     ];
 
     for (const check of adminChecks) {
@@ -945,6 +1001,7 @@ describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
         holdDurationMinutes: 10,
         approvalServiceHoursNote: "Daily 6 AM - 10 PM",
         adminNotificationEmail: "desk@dinkvision.local",
+        paymentInstructions: "Scan GCash QR and upload your payment screenshot.",
         retentionDays: 90,
       },
       BASE_NOW,
@@ -1005,7 +1062,7 @@ describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
 
     // Booking itself remains completely intact
     const b1Status = await getPrivateBookingStatus(pool, b1.rawToken, BASE_NOW);
-    expect(b1Status.status).toBe("PENDING");
+    expect(b1Status.status).toBe("AWAITING_PAYMENT_PROOF");
 
     // Admin sees FAILED notification and triggers Retry after provider recovers
     const outboxRow = await pool.query<{ id: string; status: string; last_error: string }>(
@@ -1034,7 +1091,9 @@ describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
       "t08-idem-key-2",
       BASE_NOW,
     );
-    await confirmPendingBooking(pool, fixture.admin, b2.bookingId, 1, BASE_NOW);
+    await confirmPendingBooking(pool, fixture.admin, b2.bookingId, 1, BASE_NOW, {
+      overrideReason: "Immediate cancel test",
+    });
     await cancelBooking(pool, fixture.admin, b2.bookingId, 2, "Cancelled immediately", BASE_NOW);
 
     deliveredSubjects.length = 0;
@@ -1088,7 +1147,7 @@ describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
         "t09-idem-exact60",
         nowAt0700,
       );
-      expect(okNotice.status).toBe("PENDING");
+      expect(okNotice.status).toBe("AWAITING_PAYMENT_PROOF");
 
       // 30-day window from Dec 2 Manila -> Jan 1 2027 allowed, Jan 2 2027 rejected
       const day30 = DateTime.fromISO("2026-12-02", { zone: "Asia/Manila" }).plus({ days: 30 }).toISODate()!;
@@ -1107,7 +1166,7 @@ describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
         "t09-idem-day30",
         manilaMidnightPlus,
       );
-      expect(okDay30.status).toBe("PENDING");
+      expect(okDay30.status).toBe("AWAITING_PAYMENT_PROOF");
 
       await expect(
         createGuestBookingRequest(
@@ -1166,7 +1225,9 @@ describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
       "t10-idem-key-1",
       BASE_NOW, // 08:00 Manila
     );
-    await confirmPendingBooking(pool, fixture.admin, b.bookingId, 1, BASE_NOW);
+    await confirmPendingBooking(pool, fixture.admin, b.bookingId, 1, BASE_NOW, {
+      overrideReason: "Attendance desk test",
+    });
 
     // Cannot mark no-show or completed before start
     await expect(
@@ -1282,6 +1343,13 @@ describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
     );
     expect(replay.bookingId).toBe(booked.bookingId);
 
+    await uploadBookingReceipt(
+      pool,
+      booked.rawToken,
+      { buffer: TEST_PNG, originalFilename: "t12-receipt.png", paymentReference: "GCASH-T12" },
+      BASE_NOW,
+    );
+
     // 3. Encrypted backup + isolated restore into dinkvision_restore_test
     const backup = createEncryptedBackup({
       databaseName: "dinkvision_test",
@@ -1298,6 +1366,7 @@ describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
     expect(restored.counts.venues).toBe(1);
     expect(restored.counts.courts).toBe(3);
     expect(restored.counts.bookings).toBe(1);
+    expect(restored.counts.bookingReceipts).toBe(1);
     expect(restored.exclusionConstraintPresent).toBe(true);
     expect(restored.auditTriggerPresent).toBe(true);
     expect(restored.adminAuthVerified).toBe(true);
@@ -1305,5 +1374,257 @@ describe("DinkVision PRD Regression Suite (T01-T10 & T12)", () => {
     // Cleanup test backup artifact
     fs.rmSync(backup.filePath, { force: true });
     fs.rmSync(backup.checksumPath, { force: true });
+  });
+
+  it("T13 • Payment receipt upload, magic-byte validation, hold expiry stop, re-upload bounce-back, override audit, binary isolation, and custom QR", async () => {
+    const [court1] = fixture.courtIds;
+
+    const reqA = await createGuestBookingRequest(
+      pool,
+      {
+        courtId: court1,
+        startsAt: manilaIso("2026-12-13", 10),
+        durationMinutes: 60,
+        customerName: "Receipt Player A",
+        customerEmail: "receipta@example.test",
+        customerPhone: "+639171110090",
+      },
+      "t13-idem-key-a",
+      BASE_NOW,
+    );
+    const reqB = await createGuestBookingRequest(
+      pool,
+      {
+        courtId: court1,
+        startsAt: manilaIso("2026-12-13", 12),
+        durationMinutes: 60,
+        customerName: "Receipt Player B",
+        customerEmail: "receiptb@example.test",
+        customerPhone: "+639171110091",
+      },
+      "t13-idem-key-b",
+      BASE_NOW,
+    );
+
+    expect(reqA.status).toBe("AWAITING_PAYMENT_PROOF");
+
+    // 1. Disguised non-image (.png extension, plain text bytes), empty file, and >5 MB file reject cleanly
+    await expect(
+      uploadBookingReceipt(
+        pool,
+        reqA.rawToken,
+        { buffer: Buffer.from("not a real png image"), originalFilename: "fake.png" },
+        BASE_NOW,
+      ),
+    ).rejects.toBeInstanceOf(ValidationError);
+
+    await expect(
+      uploadBookingReceipt(
+        pool,
+        reqA.rawToken,
+        { buffer: Buffer.alloc(0), originalFilename: "empty.png" },
+        BASE_NOW,
+      ),
+    ).rejects.toBeInstanceOf(ValidationError);
+
+    await expect(
+      uploadBookingReceipt(
+        pool,
+        reqA.rawToken,
+        {
+          buffer: Buffer.concat([TEST_PNG, Buffer.alloc(MAX_IMAGE_UPLOAD_BYTES + 1 - TEST_PNG.byteLength)]),
+          originalFilename: "oversize.png",
+        },
+        BASE_NOW,
+      ),
+    ).rejects.toBeInstanceOf(ValidationError);
+
+    // 2. Accept WEBP header, JPEG (/gcash-reference.jpeg), and PNG; verify transition -> PENDING & expiry stopped
+    const sampleWebp = Buffer.concat([
+      Buffer.from("RIFF"),
+      Buffer.from([0x10, 0x00, 0x00, 0x00]),
+      Buffer.from("WEBP"),
+      Buffer.from("VP8 "),
+      Buffer.alloc(12),
+    ]);
+    const uploaded1 = await uploadBookingReceipt(
+      pool,
+      reqA.rawToken,
+      {
+        buffer: sampleWebp,
+        originalFilename: "first-receipt.webp",
+        paymentReference: "GCASH-1111",
+      },
+      BASE_NOW,
+    );
+    expect(uploaded1.status).toBe("PENDING");
+    expect(uploaded1.expiresAtIso).toBeNull();
+    expect(uploaded1.currentReceipt?.mimeType).toBe("image/webp");
+    expect(uploaded1.currentReceipt?.paymentReference).toBe("GCASH-1111");
+    expect(uploaded1.receiptHistoryCount).toBe(1);
+
+    // Verify both RECEIPT_UPLOADED (player) and RECEIPT_UPLOADED_ADMIN (admin email) were queued
+    const notifRes = await pool.query<{ event_type: string; recipient_email: string }>(
+      `SELECT event_type, recipient_email
+       FROM notification_outbox
+       WHERE booking_id = $1
+       ORDER BY created_at ASC`,
+      [reqA.bookingId],
+    );
+    expect(notifRes.rows.map((r) => r.event_type)).toEqual(
+      expect.arrayContaining(["BOOKING_SUBMITTED", "RECEIPT_UPLOADED", "RECEIPT_UPLOADED_ADMIN"]),
+    );
+
+    // Advancing +120 minutes and running expiry worker must NOT expire paid PENDING booking
+    const plus120m = new Date(BASE_NOW.getTime() + 120 * 60_000);
+    await runExpiryCycle(pool, plus120m);
+    const stillPending = await getPrivateBookingStatus(pool, reqA.rawToken, plus120m);
+    expect(stillPending.status).toBe("PENDING");
+
+    // 3. Replace receipt while still PENDING -> marks previous superseded and stores new current JPEG
+    const gcashPath = path.join(process.cwd(), "public", "gcash-reference.jpeg");
+    const jpegBytes = fs.existsSync(gcashPath) ? fs.readFileSync(gcashPath) : TEST_PNG;
+    const uploaded2 = await uploadBookingReceipt(
+      pool,
+      reqA.rawToken,
+      {
+        buffer: jpegBytes,
+        originalFilename: "clear-gcash.jpeg",
+        paymentReference: "GCASH-2222",
+      },
+      new Date(BASE_NOW.getTime() + 60_000),
+    );
+    expect(uploaded2.status).toBe("PENDING");
+    expect(uploaded2.currentReceipt?.id).not.toBe(uploaded1.currentReceipt?.id);
+    expect(uploaded2.receiptHistoryCount).toBe(2);
+
+    const adminDetail = await getAdminBookingDetail(pool, reqA.bookingId);
+    expect(adminDetail.receipts).toHaveLength(2);
+    expect(adminDetail.receipts[0]!.isCurrent).toBe(true);
+    expect(adminDetail.receipts[1]!.isCurrent).toBe(false);
+    expect(adminDetail.receipts[1]!.supersededAtIso).not.toBeNull();
+
+    // 4. Route-level binary isolation & cache headers
+    const currentReceiptId = uploaded2.currentReceipt!.id;
+    const anonPublicRes = await PublicReceiptRoute.GET(
+      new NextRequest(
+        `http://localhost:3000/api/public/bookings/receipt?receiptId=${currentReceiptId}`,
+        { headers: { "x-forwarded-for": "10.77.0.1" } },
+      ),
+    );
+    expect(anonPublicRes.status).toBe(404);
+
+    const crossBookingRes = await PublicReceiptRoute.GET(
+      new NextRequest(
+        `http://localhost:3000/api/public/bookings/receipt?receiptId=${currentReceiptId}`,
+        {
+          headers: {
+            cookie: `${PRD_DEFAULTS.bookingSessionCookieName}=${reqB.rawToken}`,
+            "x-forwarded-for": "10.77.0.2",
+          },
+        },
+      ),
+    );
+    expect(crossBookingRes.status).toBe(404);
+
+    const validPublicRes = await PublicReceiptRoute.GET(
+      new NextRequest(
+        `http://localhost:3000/api/public/bookings/receipt?receiptId=${currentReceiptId}`,
+        {
+          headers: {
+            cookie: `${PRD_DEFAULTS.bookingSessionCookieName}=${reqA.rawToken}`,
+            "x-forwarded-for": "10.77.0.3",
+          },
+        },
+      ),
+    );
+    expect(validPublicRes.status).toBe(200);
+    expect(validPublicRes.headers.get("cache-control")).toContain("no-store");
+    expect(validPublicRes.headers.get("cache-control")).toContain("private");
+    expect(validPublicRes.headers.get("x-content-type-options")).toBe("nosniff");
+    const returnedPublicBytes = Buffer.from(await validPublicRes.arrayBuffer());
+    expect(returnedPublicBytes.equals(jpegBytes)).toBe(true);
+
+    const login = await loginAdmin(pool, "test-admin@dinkvision.local", "TestAdmin!2026", {});
+    const validAdminRes = await AdminReceiptRoute.GET(
+      new NextRequest(
+        `http://localhost:3000/api/admin/bookings/${reqA.bookingId}/receipt?receiptId=${currentReceiptId}`,
+        { headers: { cookie: `${PRD_DEFAULTS.adminSessionCookieName}=${login.sessionToken}` } },
+      ),
+      { params: Promise.resolve({ id: reqA.bookingId }) },
+    );
+    expect(validAdminRes.status).toBe(200);
+    expect(validAdminRes.headers.get("cache-control")).toContain("no-store");
+    expect(validAdminRes.headers.get("x-content-type-options")).toBe("nosniff");
+    const servicePriv = await getPrivateBookingReceiptBinary(pool, reqA.rawToken, currentReceiptId, BASE_NOW);
+    const serviceAdmin = await getAdminBookingReceiptBinary(pool, reqA.bookingId, currentReceiptId);
+    expect(servicePriv.fileData.equals(serviceAdmin.fileData)).toBe(true);
+
+    // 5. Admin bounce-back ("Request new receipt") -> restores AWAITING_PAYMENT_PROOF + fresh expiry, retains allocation
+    const bounced = await requestReceiptReupload(
+      pool,
+      fixture.admin,
+      reqA.bookingId,
+      3,
+      "Receipt is blurry, please upload clear screenshot.",
+      new Date(BASE_NOW.getTime() + 120_000),
+    );
+    expect(bounced.status).toBe("AWAITING_PAYMENT_PROOF");
+    expect(bounced.expiresAtIso).not.toBeNull();
+    expect(bounced.decisionReason).toContain("blurry");
+
+    // Expiring past fresh hold releases allocation
+    const pastBounceExpiry = new Date(new Date(bounced.expiresAtIso!).getTime() + 5000);
+    expect(await runExpiryCycle(pool, pastBounceExpiry)).toBe(1);
+    const bouncedAfterExpiry = await getPrivateBookingStatus(pool, reqA.rawToken, pastBounceExpiry);
+    expect(bouncedAfterExpiry.status).toBe("EXPIRED");
+
+    // 6. Admin confirm without receipt requires overrideReason and audits BOOKING_CONFIRMED_WITHOUT_RECEIPT
+    const reqC = await createGuestBookingRequest(
+      pool,
+      {
+        courtId: court1,
+        startsAt: manilaIso("2026-12-13", 14),
+        durationMinutes: 60,
+        customerName: "Override Player C",
+        customerEmail: "overridec@example.test",
+        customerPhone: "+639171110092",
+      },
+      "t13-idem-key-c",
+      BASE_NOW,
+    );
+
+    await expect(
+      confirmPendingBooking(pool, fixture.admin, reqC.bookingId, 1, BASE_NOW),
+    ).rejects.toBeInstanceOf(ValidationError);
+
+    const overridden = await confirmPendingBooking(pool, fixture.admin, reqC.bookingId, 1, BASE_NOW, {
+      overrideReason: "Verified cash at reception desk",
+    });
+    expect(overridden.status).toBe("CONFIRMED");
+    const overrideDetail = await getAdminBookingDetail(pool, reqC.bookingId);
+    expect(overrideDetail.history.some((h) => h.action === "BOOKING_CONFIRMED_WITHOUT_RECEIPT")).toBe(true);
+
+    // 7. Custom venue QR upload & reset fallback
+    const defaultQrRes = await PublicPaymentQrRoute.GET();
+    expect(defaultQrRes.status).toBe(200);
+    expect(defaultQrRes.headers.get("content-type")).toBe("image/jpeg");
+
+    const updatedPolicy = await uploadVenuePaymentQrAdmin(
+      pool,
+      fixture.admin,
+      { buffer: TEST_PNG, originalFilename: "custom-qr.png" },
+    );
+    expect(updatedPolicy.hasCustomPaymentQr).toBe(true);
+    expect(updatedPolicy.paymentQrUrl).toContain("/api/public/venue/payment-qr");
+
+    const customQrRes = await PublicPaymentQrRoute.GET();
+    expect(customQrRes.status).toBe(200);
+    expect(customQrRes.headers.get("content-type")).toBe("image/png");
+    expect(Buffer.from(await customQrRes.arrayBuffer()).equals(TEST_PNG)).toBe(true);
+
+    const resetPolicy = await resetVenuePaymentQrAdmin(pool, fixture.admin);
+    expect(resetPolicy.hasCustomPaymentQr).toBe(false);
+    expect(resetPolicy.paymentQrUrl).toBe("/gcash-reference.jpeg");
   });
 });

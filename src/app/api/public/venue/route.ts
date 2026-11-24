@@ -39,6 +39,8 @@ export async function GET() {
         minNoticeMinutes: venue.minNoticeMinutes,
         holdDurationMinutes: venue.holdDurationMinutes,
         approvalServiceHoursNote: venue.approvalServiceHoursNote,
+        paymentInstructions: venue.paymentInstructions,
+        paymentQrUrl: venue.paymentQrUrl,
       },
       todayLocal: getVenueLocalDateStr(now, venue.timezone),
       minDate,

@@ -138,6 +138,7 @@ export async function restoreAndVerifyEncryptedBackup(opts?: {
       venues: string;
       courts: string;
       bookings: string;
+      booking_receipts: string;
       allocations: string;
       admin_users: string;
       audit_events: string;
@@ -146,6 +147,7 @@ export async function restoreAndVerifyEncryptedBackup(opts?: {
         (SELECT COUNT(*) FROM venues)::text AS venues,
         (SELECT COUNT(*) FROM courts)::text AS courts,
         (SELECT COUNT(*) FROM bookings)::text AS bookings,
+        (SELECT COUNT(*) FROM booking_receipts)::text AS booking_receipts,
         (SELECT COUNT(*) FROM allocations)::text AS allocations,
         (SELECT COUNT(*) FROM admin_users)::text AS admin_users,
         (SELECT COUNT(*) FROM audit_events)::text AS audit_events
@@ -190,6 +192,7 @@ export async function restoreAndVerifyEncryptedBackup(opts?: {
         venues: Number(row.venues),
         courts: Number(row.courts),
         bookings: Number(row.bookings),
+        bookingReceipts: Number(row.booking_receipts),
         allocations: Number(row.allocations),
         adminUsers: Number(row.admin_users),
         auditEvents: Number(row.audit_events),

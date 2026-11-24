@@ -3,7 +3,7 @@ import { getPool } from "@/lib/db";
 import { jsonNoStore, toApiErrorResponse } from "@/lib/errors";
 import { requireAdminSession } from "@/lib/auth/admin";
 import { confirmPendingBooking } from "@/lib/booking/admin-service";
-import { adminDecisionVersionSchema, uuidSchema } from "@/lib/validation";
+import { adminConfirmSchema, uuidSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -16,8 +16,15 @@ export async function POST(
     const { id } = await context.params;
     const bookingId = uuidSchema.parse(id);
     const body = await req.json();
-    const { rowVersion } = adminDecisionVersionSchema.parse(body);
-    const booking = await confirmPendingBooking(getPool(), admin, bookingId, rowVersion);
+    const { rowVersion, overrideReason } = adminConfirmSchema.parse(body);
+    const booking = await confirmPendingBooking(
+      getPool(),
+      admin,
+      bookingId,
+      rowVersion,
+      undefined,
+      overrideReason ? { overrideReason } : undefined,
+    );
     return jsonNoStore({ booking });
   } catch (err) {
     return toApiErrorResponse(err);

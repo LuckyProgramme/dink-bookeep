@@ -5,6 +5,7 @@ import { getPool, isExclusionViolation, lockCourts, withTransaction } from "@/li
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import { writeAuditEvent } from "@/lib/audit";
 import { buildNotificationSubject, type EmailTemplatePayload } from "@/lib/email/templates";
+import type { AllowedImageMime } from "@/lib/image-validation";
 import {
   addDays,
   addMinutes,
@@ -21,6 +22,7 @@ import {
   validateBookingIntervalAgainstPolicy,
 } from "./policy";
 import type {
+  BookingReceiptSummary,
   BookingSource,
   BookingStatus,
   BookingSummaryAdmin,
@@ -52,6 +54,12 @@ interface BookingDbRow {
   policy_version: number;
   row_version: number;
   created_at: Date;
+  receipt_id: string | null;
+  receipt_filename: string | null;
+  receipt_mime: AllowedImageMime | null;
+  receipt_size_bytes: number | null;
+  receipt_payment_reference: string | null;
+  receipt_uploaded_at: Date | null;
 }
 
 function mapBookingRow(r: BookingDbRow): BookingSummaryAdmin {
@@ -78,8 +86,37 @@ function mapBookingRow(r: BookingDbRow): BookingSummaryAdmin {
     policyVersion: r.policy_version,
     rowVersion: r.row_version,
     createdAtIso: r.created_at.toISOString(),
+    currentReceipt: r.receipt_id
+      ? {
+          id: r.receipt_id,
+          originalFilename: r.receipt_filename!,
+          mimeType: r.receipt_mime!,
+          sizeBytes: r.receipt_size_bytes!,
+          paymentReference: r.receipt_payment_reference,
+          uploadedAtIso: r.receipt_uploaded_at!.toISOString(),
+          isCurrent: true,
+          supersededAtIso: null,
+        }
+      : null,
   };
 }
+
+const BOOKING_SELECT_WITH_RECEIPT = `
+  SELECT
+    b.id, b.venue_id, b.court_id, c.name AS court_name, v.name AS venue_name, v.timezone,
+    b.reference, b.customer_name, b.customer_email, b.customer_phone,
+    b.starts_at, b.ends_at, b.status, b.source, b.expires_at, b.checked_in_at,
+    b.cancellation_requested_at, b.cancellation_request_note, b.decision_reason,
+    b.decided_at, b.policy_version, b.row_version, b.created_at,
+    cr.id AS receipt_id, cr.original_filename AS receipt_filename,
+    cr.mime_type AS receipt_mime, cr.size_bytes AS receipt_size_bytes,
+    cr.payment_reference AS receipt_payment_reference,
+    cr.uploaded_at AS receipt_uploaded_at
+  FROM bookings b
+  JOIN courts c ON c.id = b.court_id
+  JOIN venues v ON v.id = b.venue_id
+  LEFT JOIN booking_receipts cr ON cr.booking_id = b.id AND cr.is_current = true
+`;
 
 async function fetchBookingForAdminUpdate(
   db: Pool | import("pg").PoolClient,
@@ -87,15 +124,7 @@ async function fetchBookingForAdminUpdate(
   forUpdate = true,
 ): Promise<BookingDbRow> {
   const res = await db.query<BookingDbRow>(
-    `SELECT
-       b.id, b.venue_id, b.court_id, c.name AS court_name, v.name AS venue_name, v.timezone,
-       b.reference, b.customer_name, b.customer_email, b.customer_phone,
-       b.starts_at, b.ends_at, b.status, b.source, b.expires_at, b.checked_in_at,
-       b.cancellation_requested_at, b.cancellation_request_note, b.decision_reason,
-       b.decided_at, b.policy_version, b.row_version, b.created_at
-     FROM bookings b
-     JOIN courts c ON c.id = b.court_id
-     JOIN venues v ON v.id = b.venue_id
+    `${BOOKING_SELECT_WITH_RECEIPT}
      WHERE b.id = $1
      ${forUpdate ? "FOR UPDATE OF b" : ""}`,
     [bookingId],
@@ -267,8 +296,10 @@ export async function confirmPendingBooking(
   bookingId: string,
   expectedRowVersion: number,
   nowOverride?: Date,
+  opts?: { overrideReason?: string },
 ): Promise<BookingSummaryAdmin> {
   const now = getServerNow(nowOverride);
+  const overrideReason = opts?.overrideReason?.trim();
 
   return withTransaction(async (client) => {
     const initial = await fetchBookingForAdminUpdate(client, bookingId, false);
@@ -278,7 +309,28 @@ export async function confirmPendingBooking(
     const row = await fetchBookingForAdminUpdate(client, bookingId, true);
     assertExpectedVersion(row, expectedRowVersion);
 
-    if (row.status !== "PENDING") {
+    if (row.status === "AWAITING_PAYMENT_PROOF") {
+      if (!row.expires_at || now.getTime() >= row.expires_at.getTime()) {
+        throw new ConflictError(
+          "HOLD_EXPIRED",
+          `Hold for booking ${row.reference} has expired and cannot be confirmed.`,
+          { currentStatus: "EXPIRED", currentRowVersion: row.row_version },
+        );
+      }
+      if (!overrideReason || overrideReason.length < 3) {
+        throw new ValidationError(
+          "Booking is awaiting a payment receipt. Provide an override reason (at least 3 characters) to confirm without a receipt.",
+        );
+      }
+    } else if (row.status === "PENDING") {
+      if (row.expires_at && now.getTime() >= row.expires_at.getTime()) {
+        throw new ConflictError(
+          "HOLD_EXPIRED",
+          `Hold for booking ${row.reference} has expired and cannot be confirmed.`,
+          { currentStatus: "EXPIRED", currentRowVersion: row.row_version },
+        );
+      }
+    } else {
       throw new ConflictError(
         "INVALID_BOOKING_STATE",
         `Booking ${row.reference} is ${row.status} and cannot be confirmed.`,
@@ -286,25 +338,19 @@ export async function confirmPendingBooking(
       );
     }
 
-    if (!row.expires_at || now.getTime() >= row.expires_at.getTime()) {
-      throw new ConflictError(
-        "HOLD_EXPIRED",
-        `Hold for booking ${row.reference} has expired and cannot be confirmed.`,
-        { currentStatus: "EXPIRED", currentRowVersion: row.row_version },
-      );
-    }
-
+    const isOverride = row.status === "AWAITING_PAYMENT_PROOF";
     const newVersion = row.row_version + 1;
     await client.query(
       `UPDATE bookings
        SET status = 'CONFIRMED',
            expires_at = NULL,
+           decision_reason = COALESCE($5, decision_reason),
            decided_by_admin_id = $2,
            decided_at = $3,
            row_version = $4,
            updated_at = $3
        WHERE id = $1`,
-      [bookingId, admin.adminUserId, now, newVersion],
+      [bookingId, admin.adminUserId, now, newVersion, isOverride ? overrideReason : null],
     );
 
     await writeAuditEvent(client, {
@@ -314,8 +360,9 @@ export async function confirmPendingBooking(
       entityType: "booking",
       entityId: bookingId,
       bookingId,
-      action: "BOOKING_CONFIRMED",
-      previousValue: { status: "PENDING", rowVersion: row.row_version },
+      action: isOverride ? "BOOKING_CONFIRMED_WITHOUT_RECEIPT" : "BOOKING_CONFIRMED",
+      reason: isOverride ? overrideReason : null,
+      previousValue: { status: row.status, rowVersion: row.row_version },
       newValue: { status: "CONFIRMED", rowVersion: newVersion },
       metadata: { reference: row.reference },
     });
@@ -350,7 +397,7 @@ export async function confirmPendingBooking(
   }, pool);
 }
 
-export async function declinePendingBooking(
+export async function requestReceiptReupload(
   pool: Pool = getPool(),
   admin: AdminSessionContext,
   bookingId: string,
@@ -372,6 +419,118 @@ export async function declinePendingBooking(
     if (row.status !== "PENDING") {
       throw new ConflictError(
         "INVALID_BOOKING_STATE",
+        `Booking ${row.reference} is ${row.status}. Only Pending approval bookings can request a new receipt.`,
+        { currentStatus: row.status, currentRowVersion: row.row_version },
+      );
+    }
+
+    if (now.getTime() >= row.starts_at.getTime()) {
+      throw new ConflictError(
+        "BOOKING_ALREADY_STARTED",
+        "Cannot request a new receipt after the scheduled booking start time.",
+      );
+    }
+
+    const venue = await getPrimaryVenue(client);
+    const holdCandidate = addMinutes(now, venue.holdDurationMinutes);
+    const newExpiresAt =
+      holdCandidate.getTime() < row.starts_at.getTime()
+        ? holdCandidate
+        : new Date(row.starts_at.getTime());
+
+    if (newExpiresAt.getTime() <= now.getTime()) {
+      throw new ConflictError(
+        "BOOKING_TOO_SOON",
+        "Insufficient time remaining before start to request a new receipt.",
+      );
+    }
+
+    const newVersion = row.row_version + 1;
+    await client.query(
+      `UPDATE bookings
+       SET status = 'AWAITING_PAYMENT_PROOF',
+           expires_at = $2,
+           decision_reason = $3,
+           decided_by_admin_id = $4,
+           decided_at = $5,
+           row_version = $6,
+           updated_at = $5
+       WHERE id = $1`,
+      [bookingId, newExpiresAt, cleanReason, admin.adminUserId, now, newVersion],
+    );
+
+    await writeAuditEvent(client, {
+      actorType: "ADMIN",
+      actorId: admin.adminUserId,
+      actorLabel: admin.email,
+      entityType: "booking",
+      entityId: bookingId,
+      bookingId,
+      action: "RECEIPT_REUPLOAD_REQUESTED",
+      reason: cleanReason,
+      previousValue: { status: "PENDING", rowVersion: row.row_version },
+      newValue: {
+        status: "AWAITING_PAYMENT_PROOF",
+        expiresAt: newExpiresAt.toISOString(),
+        rowVersion: newVersion,
+      },
+      metadata: { reference: row.reference },
+    });
+
+    const emailPayload: EmailTemplatePayload = {
+      reference: row.reference,
+      courtName: row.court_name,
+      venueName: row.venue_name,
+      timezone: row.timezone,
+      startsAtIso: row.starts_at.toISOString(),
+      endsAtIso: row.ends_at.toISOString(),
+      expiresAtIso: newExpiresAt.toISOString(),
+      reason: cleanReason,
+      customerName: row.customer_name,
+    };
+
+    await client.query(
+      `INSERT INTO notification_outbox (
+         booking_id, booking_version, event_type, recipient_email, subject, payload, dedupe_key
+       ) VALUES ($1, $2, 'RECEIPT_REUPLOAD_REQUESTED', $3, $4, $5::jsonb, $6)
+       ON CONFLICT (dedupe_key) DO NOTHING`,
+      [
+        bookingId,
+        newVersion,
+        row.customer_email,
+        buildNotificationSubject("RECEIPT_REUPLOAD_REQUESTED", row.reference),
+        JSON.stringify(emailPayload),
+        `${bookingId}:RECEIPT_REUPLOAD_REQUESTED:${newVersion}`,
+      ],
+    );
+
+    const updated = await fetchBookingForAdminUpdate(client, bookingId, false);
+    return mapBookingRow(updated);
+  }, pool);
+}
+
+export async function declinePendingBooking(
+  pool: Pool = getPool(),
+  admin: AdminSessionContext,
+  bookingId: string,
+  expectedRowVersion: number,
+  reason: string,
+  nowOverride?: Date,
+): Promise<BookingSummaryAdmin> {
+  const now = getServerNow(nowOverride);
+  const cleanReason = reason.trim();
+
+  return withTransaction(async (client) => {
+    const initial = await fetchBookingForAdminUpdate(client, bookingId, false);
+    await lockCourts(client, [initial.court_id]);
+    await expireDuePendingBookingsForCourts(client, [initial.court_id], now);
+
+    const row = await fetchBookingForAdminUpdate(client, bookingId, true);
+    assertExpectedVersion(row, expectedRowVersion);
+
+    if (row.status !== "PENDING" && row.status !== "AWAITING_PAYMENT_PROOF") {
+      throw new ConflictError(
+        "INVALID_BOOKING_STATE",
         `Booking ${row.reference} is ${row.status} and cannot be declined.`,
         { currentStatus: row.status, currentRowVersion: row.row_version },
       );
@@ -381,6 +540,7 @@ export async function declinePendingBooking(
     await client.query(
       `UPDATE bookings
        SET status = 'DECLINED',
+           expires_at = NULL,
            decision_reason = $2,
            decided_by_admin_id = $3,
            decided_at = $4,
@@ -407,7 +567,7 @@ export async function declinePendingBooking(
       bookingId,
       action: "BOOKING_DECLINED",
       reason: cleanReason,
-      previousValue: { status: "PENDING", rowVersion: row.row_version },
+      previousValue: { status: row.status, rowVersion: row.row_version },
       newValue: { status: "DECLINED", rowVersion: newVersion },
       metadata: { reference: row.reference },
     });
@@ -462,7 +622,11 @@ export async function cancelBooking(
     const row = await fetchBookingForAdminUpdate(client, bookingId, true);
     assertExpectedVersion(row, expectedRowVersion);
 
-    if (row.status !== "PENDING" && row.status !== "CONFIRMED") {
+    if (
+      row.status !== "AWAITING_PAYMENT_PROOF" &&
+      row.status !== "PENDING" &&
+      row.status !== "CONFIRMED"
+    ) {
       throw new ConflictError(
         "INVALID_BOOKING_STATE",
         `Booking ${row.reference} is ${row.status} and cannot be cancelled.`,
@@ -481,6 +645,7 @@ export async function cancelBooking(
     await client.query(
       `UPDATE bookings
        SET status = 'CANCELLED',
+           expires_at = NULL,
            decision_reason = $2,
            decided_by_admin_id = $3,
            decided_at = $4,
@@ -581,7 +746,11 @@ export async function rescheduleBooking(
     await expireDuePendingBookingsForCourts(client, courtsToLock, now);
     const afterExpiry = await fetchBookingForAdminUpdate(client, bookingId, true);
 
-    if (afterExpiry.status !== "PENDING" && afterExpiry.status !== "CONFIRMED") {
+    if (
+      afterExpiry.status !== "AWAITING_PAYMENT_PROOF" &&
+      afterExpiry.status !== "PENDING" &&
+      afterExpiry.status !== "CONFIRMED"
+    ) {
       throw new ConflictError(
         "INVALID_BOOKING_STATE",
         `Booking ${afterExpiry.reference} is ${afterExpiry.status} and cannot be rescheduled.`,
@@ -608,14 +777,14 @@ export async function rescheduleBooking(
     });
 
     let newExpiresAt: Date | null = null;
-    if (afterExpiry.status === "PENDING") {
-      const oldExp = afterExpiry.expires_at!;
+    if (afterExpiry.expires_at) {
+      const oldExp = afterExpiry.expires_at;
       newExpiresAt =
         oldExp.getTime() < newStartsAt.getTime() ? oldExp : new Date(newStartsAt.getTime());
       if (newExpiresAt.getTime() <= now.getTime()) {
         throw new ConflictError(
           "BOOKING_EXPIRED",
-          "Pending hold expires before the selected reschedule start time.",
+          "Hold expires before the selected reschedule start time.",
         );
       }
     }
@@ -877,7 +1046,6 @@ export async function completeBooking(
       [bookingId, now, newVersion],
     );
 
-    // Retain past allocation row with is_active = false to preserve historical record cleanly
     await client.query(
       `UPDATE allocations
        SET is_active = false,
@@ -948,8 +1116,6 @@ export async function markNoShowBooking(
       [bookingId, now, newVersion],
     );
 
-    // FR11: A no-show retains its court allocation until scheduled end.
-    // Release only if scheduled end has already passed.
     if (now.getTime() >= row.ends_at.getTime()) {
       await client.query(
         `UPDATE allocations
@@ -1013,17 +1179,8 @@ export async function getAdminBookingsView(
     [venue.id],
   );
 
-  // Selected-day bookings + optional status/search/court filter
   const bookingsRes = await pool.query<BookingDbRow>(
-    `SELECT
-       b.id, b.venue_id, b.court_id, c.name AS court_name, v.name AS venue_name, v.timezone,
-       b.reference, b.customer_name, b.customer_email, b.customer_phone,
-       b.starts_at, b.ends_at, b.status, b.source, b.expires_at, b.checked_in_at,
-       b.cancellation_requested_at, b.cancellation_request_note, b.decision_reason,
-       b.decided_at, b.policy_version, b.row_version, b.created_at
-     FROM bookings b
-     JOIN courts c ON c.id = b.court_id
-     JOIN venues v ON v.id = b.venue_id
+    `${BOOKING_SELECT_WITH_RECEIPT}
      WHERE b.venue_id = $1
        AND b.starts_at >= $2
        AND b.starts_at < $3
@@ -1032,20 +1189,11 @@ export async function getAdminBookingsView(
     opts.courtId ? [venue.id, dayStartUtc, rangeEndUtc, opts.courtId] : [venue.id, dayStartUtc, rangeEndUtc],
   );
 
-  // Filter in memory or include search across all bookings if search query provided
   let searchMatches: BookingSummaryAdmin[] | null = null;
   if (opts.search && opts.search.trim().length > 0) {
     const q = `%${opts.search.trim()}%`;
     const searchRes = await pool.query<BookingDbRow>(
-      `SELECT
-         b.id, b.venue_id, b.court_id, c.name AS court_name, v.name AS venue_name, v.timezone,
-         b.reference, b.customer_name, b.customer_email, b.customer_phone,
-         b.starts_at, b.ends_at, b.status, b.source, b.expires_at, b.checked_in_at,
-         b.cancellation_requested_at, b.cancellation_request_note, b.decision_reason,
-         b.decided_at, b.policy_version, b.row_version, b.created_at
-       FROM bookings b
-       JOIN courts c ON c.id = b.court_id
-       JOIN venues v ON v.id = b.venue_id
+      `${BOOKING_SELECT_WITH_RECEIPT}
        WHERE b.venue_id = $1
          AND (
            b.reference ILIKE $2
@@ -1060,7 +1208,6 @@ export async function getAdminBookingsView(
     searchMatches = searchRes.rows.map(mapBookingRow);
   }
 
-  // Blocks for the visible calendar range
   const blocksRes = await pool.query<{
     id: string;
     court_id: string;
@@ -1080,25 +1227,25 @@ export async function getAdminBookingsView(
     [venue.id, dayStartUtc, rangeEndUtc],
   );
 
-  // Unexpired pending requests queue across all dates ordered by nearest expiry (PRD §4)
+  // Pending approval queue contains only receipt-submitted (or manual pending) requests ready for review
   const pendingQueueRes = await pool.query<BookingDbRow>(
-    `SELECT
-       b.id, b.venue_id, b.court_id, c.name AS court_name, v.name AS venue_name, v.timezone,
-       b.reference, b.customer_name, b.customer_email, b.customer_phone,
-       b.starts_at, b.ends_at, b.status, b.source, b.expires_at, b.checked_in_at,
-       b.cancellation_requested_at, b.cancellation_request_note, b.decision_reason,
-       b.decided_at, b.policy_version, b.row_version, b.created_at
-     FROM bookings b
-     JOIN courts c ON c.id = b.court_id
-     JOIN venues v ON v.id = b.venue_id
+    `${BOOKING_SELECT_WITH_RECEIPT}
      WHERE b.venue_id = $1
        AND b.status = 'PENDING'
-       AND b.expires_at > $2
-     ORDER BY b.expires_at ASC, b.starts_at ASC`,
+       AND (b.expires_at IS NULL OR b.expires_at > $2)
+     ORDER BY b.updated_at ASC, b.starts_at ASC`,
     [venue.id, now],
   );
 
-  // Exact selected-day KPIs matching DB source records (FR12)
+  const awaitingRes = await pool.query<{ count: string }>(
+    `SELECT COUNT(*)::text AS count
+     FROM bookings
+     WHERE venue_id = $1
+       AND status = 'AWAITING_PAYMENT_PROOF'
+       AND expires_at > $2`,
+    [venue.id, now],
+  );
+
   const dayKpiRes = await pool.query<{
     confirmed_count: string;
     booked_minutes: string;
@@ -1117,7 +1264,6 @@ export async function getAdminBookingsView(
     [venue.id, dayStartUtc, dayEndUtc],
   );
 
-  // Current free courts right now (instantaneous check respecting hours/closures and active allocations)
   const activeCourts = courtsRes.rows.filter((c) => c.is_active);
   const occupiedNowRes = await pool.query<{ court_id: string }>(
     `SELECT DISTINCT a.court_id
@@ -1126,7 +1272,17 @@ export async function getAdminBookingsView(
      WHERE a.is_active = true
        AND a.starts_at <= $1
        AND a.ends_at > $1
-       AND (a.kind = 'BLOCK' OR b.status <> 'PENDING' OR b.expires_at > $1)`,
+       AND (
+         a.kind = 'BLOCK'
+         OR (
+           b.id IS NOT NULL
+           AND NOT (
+             b.status IN ('AWAITING_PAYMENT_PROOF', 'PENDING')
+             AND b.expires_at IS NOT NULL
+             AND b.expires_at <= $1
+           )
+         )
+       )`,
     [now],
   );
   const occupiedNowSet = new Set(occupiedNowRes.rows.map((r) => r.court_id));
@@ -1148,8 +1304,11 @@ export async function getAdminBookingsView(
   }
 
   let mappedBookings = bookingsRes.rows.map((row) => {
-    // Reflect expired pending holds immediately if worker hasn't swept yet
-    if (row.status === "PENDING" && row.expires_at && row.expires_at.getTime() <= now.getTime()) {
+    if (
+      (row.status === "AWAITING_PAYMENT_PROOF" || row.status === "PENDING") &&
+      row.expires_at &&
+      row.expires_at.getTime() <= now.getTime()
+    ) {
       return { ...mapBookingRow(row), status: "EXPIRED" as BookingStatus };
     }
     return mapBookingRow(row);
@@ -1169,6 +1328,7 @@ export async function getAdminBookingsView(
     serverNowIso: now.toISOString(),
     kpis: {
       pendingCount: pendingQueueRes.rows.length,
+      awaitingReceiptCount: Number(awaitingRes.rows[0]?.count ?? "0"),
       confirmedSelectedDayCount: confirmedCount,
       bookedHoursSelectedDay: Math.round((bookedMinutes / 60) * 10) / 10,
       courtsAvailableNow,
@@ -1197,6 +1357,23 @@ export async function getAdminBookingsView(
 
 export async function getAdminBookingDetail(pool: Pool = getPool(), bookingId: string) {
   const row = await fetchBookingForAdminUpdate(pool, bookingId, false);
+  const receiptsRes = await pool.query<{
+    id: string;
+    original_filename: string;
+    mime_type: AllowedImageMime;
+    size_bytes: number;
+    payment_reference: string | null;
+    uploaded_at: Date;
+    is_current: boolean;
+    superseded_at: Date | null;
+  }>(
+    `SELECT id, original_filename, mime_type, size_bytes, payment_reference, uploaded_at, is_current, superseded_at
+     FROM booking_receipts
+     WHERE booking_id = $1
+     ORDER BY uploaded_at DESC`,
+    [bookingId],
+  );
+
   const auditRes = await pool.query<{
     id: string;
     occurred_at: Date;
@@ -1231,8 +1408,20 @@ export async function getAdminBookingDetail(pool: Pool = getPool(), bookingId: s
     [bookingId],
   );
 
+  const receipts: BookingReceiptSummary[] = receiptsRes.rows.map((r) => ({
+    id: r.id,
+    originalFilename: r.original_filename,
+    mimeType: r.mime_type,
+    sizeBytes: r.size_bytes,
+    paymentReference: r.payment_reference,
+    uploadedAtIso: r.uploaded_at.toISOString(),
+    isCurrent: r.is_current,
+    supersededAtIso: r.superseded_at ? r.superseded_at.toISOString() : null,
+  }));
+
   return {
     booking: mapBookingRow(row),
+    receipts,
     history: auditRes.rows.map((a) => ({
       id: a.id,
       occurredAtIso: a.occurred_at.toISOString(),
@@ -1256,6 +1445,44 @@ export async function getAdminBookingDetail(pool: Pool = getPool(), bookingId: s
   };
 }
 
+export async function getAdminBookingReceiptBinary(
+  pool: Pool = getPool(),
+  bookingId: string,
+  receiptId?: string,
+): Promise<{
+  fileData: Buffer;
+  mimeType: AllowedImageMime;
+  originalFilename: string;
+}> {
+  const res = await pool.query<{
+    file_data: Buffer;
+    mime_type: AllowedImageMime;
+    original_filename: string;
+  }>(
+    receiptId
+      ? `SELECT file_data, mime_type, original_filename
+         FROM booking_receipts
+         WHERE booking_id = $1 AND id = $2
+         LIMIT 1`
+      : `SELECT file_data, mime_type, original_filename
+         FROM booking_receipts
+         WHERE booking_id = $1 AND is_current = true
+         LIMIT 1`,
+    receiptId ? [bookingId, receiptId] : [bookingId],
+  );
+
+  const row = res.rows[0];
+  if (!row) {
+    throw new NotFoundError("Receipt not found.", "RECEIPT_NOT_FOUND");
+  }
+
+  return {
+    fileData: row.file_data,
+    mimeType: row.mime_type,
+    originalFilename: row.original_filename,
+  };
+}
+
 export async function getAdminOverview(pool: Pool = getPool(), nowOverride?: Date) {
   const now = getServerNow(nowOverride);
   const venue = await getPrimaryVenue(pool);
@@ -1264,15 +1491,17 @@ export async function getAdminOverview(pool: Pool = getPool(), nowOverride?: Dat
 
   const summaryRes = await pool.query<{
     pending_count: string;
+    awaiting_receipt_count: string;
     confirmed_today: string;
     cancellation_requests: string;
     failed_notifications: string;
     oldest_pending_outbox: Date | null;
   }>(
     `SELECT
-       (SELECT COUNT(*) FROM bookings WHERE venue_id = $1 AND status = 'PENDING' AND expires_at > $2)::text AS pending_count,
+       (SELECT COUNT(*) FROM bookings WHERE venue_id = $1 AND status = 'PENDING' AND (expires_at IS NULL OR expires_at > $2))::text AS pending_count,
+       (SELECT COUNT(*) FROM bookings WHERE venue_id = $1 AND status = 'AWAITING_PAYMENT_PROOF' AND expires_at > $2)::text AS awaiting_receipt_count,
        (SELECT COUNT(*) FROM bookings WHERE venue_id = $1 AND status = 'CONFIRMED' AND starts_at >= $3 AND starts_at < $4)::text AS confirmed_today,
-       (SELECT COUNT(*) FROM bookings WHERE venue_id = $1 AND status IN ('PENDING', 'CONFIRMED') AND cancellation_requested_at IS NOT NULL)::text AS cancellation_requests,
+       (SELECT COUNT(*) FROM bookings WHERE venue_id = $1 AND status IN ('AWAITING_PAYMENT_PROOF', 'PENDING', 'CONFIRMED') AND cancellation_requested_at IS NOT NULL)::text AS cancellation_requests,
        (SELECT COUNT(*) FROM notification_outbox WHERE status = 'FAILED')::text AS failed_notifications,
        (SELECT MIN(created_at) FROM notification_outbox WHERE status IN ('PENDING', 'RETRYING')) AS oldest_pending_outbox`,
     [venue.id, now, dayStartUtc, dayEndUtc],
@@ -1296,6 +1525,7 @@ export async function getAdminOverview(pool: Pool = getPool(), nowOverride?: Dat
     serverNowIso: now.toISOString(),
     metrics: {
       pendingCount: Number(row.pending_count),
+      awaitingReceiptCount: Number(row.awaiting_receipt_count),
       confirmedToday: Number(row.confirmed_today),
       cancellationRequests: Number(row.cancellation_requests),
       failedNotifications: Number(row.failed_notifications),

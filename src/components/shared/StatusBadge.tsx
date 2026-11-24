@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Lock,
+  Receipt,
   Slash,
   XCircle,
 } from "lucide-react";
@@ -18,6 +19,15 @@ export function StatusBadge({ status, size = "md" }: StatusBadgeProps) {
   const pad = size === "sm" ? "px-2 py-0.5 text-xs" : "px-3 py-1 text-sm";
 
   switch (status) {
+    case "AWAITING_PAYMENT_PROOF":
+      return (
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full border border-indigo-300 bg-indigo-50 font-semibold text-indigo-950 ${pad}`}
+        >
+          <Receipt className="h-3.5 w-3.5 shrink-0 text-indigo-700" aria-hidden="true" />
+          <span>Awaiting payment receipt</span>
+        </span>
+      );
     case "CONFIRMED":
       return (
         <span
