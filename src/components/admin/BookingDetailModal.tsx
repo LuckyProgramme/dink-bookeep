@@ -264,7 +264,14 @@ export function BookingDetailModal({
             b && (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <StatusBadge status={b.status} />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge status={b.status} />
+                    {b.anonymizedAtIso && (
+                      <span className="inline-flex items-center rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-800">
+                        Anonymized
+                      </span>
+                    )}
+                  </div>
                   <span className="text-xs font-semibold text-slate-600">
                     Source: {b.source === "ADMIN_MANUAL" ? "Manual / Walk-in" : "Guest web request"} •
                     v{b.rowVersion}
@@ -314,14 +321,26 @@ export function BookingDetailModal({
                       <User className="h-3.5 w-3.5 text-[#00766B]" />
                       <span>{b.customerName}</span>
                     </p>
-                    <p className="flex items-center gap-1.5 break-all text-xs text-slate-700">
-                      <Mail className="h-3.5 w-3.5 shrink-0 text-[#00766B]" />
-                      <span>{b.customerEmail}</span>
-                    </p>
-                    <p className="flex items-center gap-1.5 text-xs text-slate-700">
-                      <Phone className="h-3.5 w-3.5 shrink-0 text-[#00766B]" />
-                      <span>{b.customerPhone}</span>
-                    </p>
+                    {b.anonymizedAtIso ? (
+                      <p className="text-xs leading-relaxed text-slate-700">
+                        Personal contact info, private tokens, and payment proof were scrubbed on{" "}
+                        <span className="font-semibold text-[#001F49]">
+                          {formatClientVenueDateTime(b.anonymizedAtIso, timezone)}
+                        </span>{" "}
+                        per the venue data retention policy.
+                      </p>
+                    ) : (
+                      <>
+                        <p className="flex items-center gap-1.5 break-all text-xs text-slate-700">
+                          <Mail className="h-3.5 w-3.5 shrink-0 text-[#00766B]" />
+                          <span>{b.customerEmail}</span>
+                        </p>
+                        <p className="flex items-center gap-1.5 text-xs text-slate-700">
+                          <Phone className="h-3.5 w-3.5 shrink-0 text-[#00766B]" />
+                          <span>{b.customerPhone}</span>
+                        </p>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -358,10 +377,13 @@ export function BookingDetailModal({
 
                       {!currentReceipt ? (
                         <div className="rounded-xl border border-dashed border-[#DCE3EC] bg-slate-50 p-3.5 text-xs text-slate-600">
-                          No payment receipt uploaded yet.
-                          {b.status === "AWAITING_PAYMENT_PROOF"
-                            ? " Waiting for the player to upload a screenshot (or staff can override below)."
-                            : ""}
+                          {b.anonymizedAtIso
+                            ? "Payment receipt screenshot was permanently deleted by the customer data retention policy."
+                            : `No payment receipt uploaded yet.${
+                                b.status === "AWAITING_PAYMENT_PROOF"
+                                  ? " Waiting for the player to upload a screenshot (or staff can override below)."
+                                  : ""
+                              }`}
                         </div>
                       ) : (
                         <div className="rounded-xl border border-[#DCE3EC] bg-[#F8FAFC] p-3.5">

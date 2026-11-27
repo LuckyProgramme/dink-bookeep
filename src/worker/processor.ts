@@ -7,7 +7,12 @@ import { getServerNow } from "@/lib/time";
 import type { EmailProvider } from "@/lib/email/provider";
 import { renderNotificationEmail, type EmailTemplatePayload } from "@/lib/email/templates";
 import { sweepAllExpiredPendingBookings } from "@/lib/booking/expiry";
-import type { BookingStatus, NotificationEventType } from "@/lib/booking/types";
+import { runCustomerDataRetention } from "@/lib/booking/retention";
+import type {
+  BookingStatus,
+  NotificationEventType,
+  RetentionSweepResult,
+} from "@/lib/booking/types";
 
 interface OutboxRow {
   id: string;
@@ -63,6 +68,27 @@ export async function runExpiryCycle(
     logInfo("Expired pending holds", { expiredCount: count });
   }
   return count;
+}
+
+export async function runRetentionCycle(
+  pool: Pool = getPool(),
+  nowOverride?: Date,
+): Promise<RetentionSweepResult> {
+  const res = await runCustomerDataRetention(pool, {
+    triggerSource: "WORKER",
+    triggeredByLabel: "dinkvision-worker",
+    nowOverride,
+  });
+  if (res.bookingsAnonymized > 0) {
+    logInfo("Customer data retention sweep completed", {
+      retentionDays: res.retentionDays,
+      bookingsAnonymized: res.bookingsAnonymized,
+      receiptsDeleted: res.receiptsDeleted,
+      tokensDeleted: res.tokensDeleted,
+      notificationsScrubbed: res.notificationsScrubbed,
+    });
+  }
+  return res;
 }
 
 export async function runOutboxCycle(

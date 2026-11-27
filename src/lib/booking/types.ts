@@ -40,7 +40,7 @@ export interface VenuePolicy {
   paymentInstructions: string;
   paymentQrUrl: string | null;
   hasCustomPaymentQr: boolean;
-  retentionDays: number | null;
+  retentionDays: number;
   policyVersion: number;
   rowVersion: number;
 }
@@ -153,5 +153,44 @@ export interface BookingSummaryAdmin {
   policyVersion: number;
   rowVersion: number;
   createdAtIso: string;
+  anonymizedAtIso: string | null;
   currentReceipt: BookingReceiptSummary | null;
+}
+
+export interface RetentionRunRecord {
+  id: string;
+  triggerSource: "WORKER" | "ADMIN" | "CLI";
+  triggeredByLabel: string;
+  retentionDays: number;
+  cutoffIso: string;
+  bookingsAnonymized: number;
+  receiptsDeleted: number;
+  tokensDeleted: number;
+  notificationsScrubbed: number;
+  durationMs: number;
+  ranAtIso: string;
+}
+
+export interface RetentionStatusSummary {
+  retentionDays: number;
+  cutoffIso: string;
+  eligibleBookingsCount: number;
+  eligibleReceiptsCount: number;
+  eligibleTokensCount: number;
+  eligibleNotificationsCount: number;
+  totalAnonymizedCount: number;
+  lastRun: RetentionRunRecord | null;
+}
+
+export interface RetentionSweepResult {
+  dryRun: boolean;
+  retentionDays: number;
+  cutoffIso: string;
+  bookingsAnonymized: number;
+  receiptsDeleted: number;
+  tokensDeleted: number;
+  notificationsScrubbed: number;
+  allocationsReleased: number;
+  durationMs: number;
+  ranAtIso: string;
 }

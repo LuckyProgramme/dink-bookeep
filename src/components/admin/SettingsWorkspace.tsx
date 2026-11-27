@@ -4,13 +4,20 @@ import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
+  Eye,
   Loader2,
   QrCode,
   RotateCcw,
+  ShieldCheck,
   Terminal,
+  Trash2,
   Upload,
 } from "lucide-react";
-import type { VenuePolicy } from "@/lib/booking/types";
+import type {
+  RetentionStatusSummary,
+  RetentionSweepResult,
+  VenuePolicy,
+} from "@/lib/booking/types";
 import { adminFetch } from "@/lib/client/admin-api";
 import { formatClientVenueDateTime } from "@/lib/client/format";
 
@@ -18,9 +25,11 @@ const MAX_QR_UPLOAD_BYTES = 5 * 1024 * 1024;
 
 export function SettingsWorkspace({
   initialVenue,
+  initialRetention,
   initialHistory,
 }: {
   initialVenue: VenuePolicy;
+  initialRetention: RetentionStatusSummary;
   initialHistory: Array<{
     policyVersion: number;
     snapshot: Record<string, unknown>;
@@ -28,6 +37,7 @@ export function SettingsWorkspace({
   }>;
 }) {
   const [venue, setVenue] = useState(initialVenue);
+  const [retention, setRetention] = useState(initialRetention);
   const [history, setHistory] = useState(initialHistory);
   const [name, setName] = useState(initialVenue.name);
   const [timezone, setTimezone] = useState(initialVenue.timezone);
@@ -40,13 +50,14 @@ export function SettingsWorkspace({
   const [approvalNote, setApprovalNote] = useState(initialVenue.approvalServiceHoursNote);
   const [paymentInstructions, setPaymentInstructions] = useState(initialVenue.paymentInstructions);
   const [adminEmail, setAdminEmail] = useState(initialVenue.adminNotificationEmail);
-  const [retentionDays, setRetentionDays] = useState(
-    initialVenue.retentionDays !== null ? String(initialVenue.retentionDays) : "",
-  );
+  const [retentionDays, setRetentionDays] = useState(String(initialVenue.retentionDays));
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  const [retentionBusy, setRetentionBusy] = useState(false);
+  const [retentionNotice, setRetentionNotice] = useState<string | null>(null);
 
   const qrInputRef = useRef<HTMLInputElement | null>(null);
   const [qrFile, setQrFile] = useState<File | null>(null);
@@ -67,7 +78,7 @@ export function SettingsWorkspace({
     setSavedNotice(null);
 
     try {
-      const parsedRetention = retentionDays.trim() === "" ? null : Number(retentionDays.trim());
+      const parsedRetention = Number(retentionDays.trim());
       await adminFetch<{ venue: VenuePolicy }>("/api/admin/settings", {
         method: "PATCH",
         body: JSON.stringify({
@@ -88,9 +99,12 @@ export function SettingsWorkspace({
       });
       const fresh = await adminFetch<{
         venue: VenuePolicy;
+        retention: RetentionStatusSummary;
         policyHistory: typeof initialHistory;
       }>("/api/admin/settings");
       setVenue(fresh.venue);
+      setRetention(fresh.retention);
+      setRetentionDays(String(fresh.venue.retentionDays));
       setPaymentInstructions(fresh.venue.paymentInstructions);
       setHistory(fresh.policyHistory);
       setSavedNotice(
@@ -100,6 +114,35 @@ export function SettingsWorkspace({
       setError(err instanceof Error ? err.message : "Failed to update venue settings.");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRunRetention = async (dryRun: boolean) => {
+    setRetentionBusy(true);
+    setError(null);
+    setRetentionNotice(null);
+    try {
+      const res = await adminFetch<{
+        result: RetentionSweepResult;
+        retention: RetentionStatusSummary;
+      }>("/api/admin/retention", {
+        method: "POST",
+        body: JSON.stringify({ dryRun }),
+      });
+      setRetention(res.retention);
+      if (dryRun) {
+        setRetentionNotice(
+          `Dry-run preview: ${res.result.bookingsAnonymized} booking(s), ${res.result.receiptsDeleted} receipt(s), ${res.result.tokensDeleted} private token(s), and ${res.result.notificationsScrubbed} notification(s) are currently past the ${res.result.retentionDays}-day cutoff.`,
+        );
+      } else {
+        setRetentionNotice(
+          `Retention sweep completed: anonymized ${res.result.bookingsAnonymized} booking(s), deleted ${res.result.receiptsDeleted} receipt(s) and ${res.result.tokensDeleted} token(s), and scrubbed ${res.result.notificationsScrubbed} notification(s).`,
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to run customer data retention job.");
+    } finally {
+      setRetentionBusy(false);
     }
   };
 
@@ -176,20 +219,10 @@ export function SettingsWorkspace({
       <div>
         <h1 className="text-2xl font-extrabold text-[#001F49] sm:text-3xl">Venue Settings</h1>
         <p className="text-sm text-slate-600">
-          Configure booking rules, timezone, temporary hold duration, and data retention policy.
-          Active policy version: <strong>v{venue.policyVersion}</strong>
+          Configure booking rules, timezone, temporary hold duration, and automatic customer-data
+          retention. Active policy version: <strong>v{venue.policyVersion}</strong>
         </p>
       </div>
-
-      {venue.retentionDays === null && (
-        <div
-          role="status"
-          className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
-        >
-          <strong>Customer-data retention is not configured yet.</strong> Define your venue&apos;s
-          retention period (days) below before public launch.
-        </div>
-      )}
 
       {savedNotice && (
         <div
@@ -357,18 +390,22 @@ export function SettingsWorkspace({
 
           <div>
             <label htmlFor="vs-retention" className="block text-sm font-bold text-[#001F49]">
-              Customer-data retention (days, optional before launch)
+              Customer-data retention period (days)
             </label>
             <input
               id="vs-retention"
               type="number"
               min={1}
               max={3650}
+              required
               value={retentionDays}
               onChange={(e) => setRetentionDays(e.target.value)}
-              placeholder="Not configured — enter days"
               className="mt-1 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] px-3 text-sm"
             />
+            <p className="mt-1 text-xs text-slate-600">
+              Customer PII, private links, and receipts are anonymized {venue.retentionDays} days
+              after session end.
+            </p>
           </div>
         </div>
 
@@ -414,6 +451,112 @@ export function SettingsWorkspace({
           <span>Save settings</span>
         </button>
       </form>
+
+      {/* Customer Data Retention Job */}
+      <section
+        aria-label="Customer Data Retention Job"
+        className="rounded-2xl border border-[#DCE3EC] bg-white p-5 shadow-sm sm:p-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-base font-extrabold text-[#001F49]">
+            <ShieldCheck className="h-5 w-5 text-[#00766B]" aria-hidden="true" />
+            <h2>Customer Data Retention Job</h2>
+          </div>
+          <span className="rounded-full bg-[#E6F7F5] px-3 py-1 text-xs font-bold text-[#005E55]">
+            Active policy: {retention.retentionDays} day{retention.retentionDays === 1 ? "" : "s"} after
+            session end
+          </span>
+        </div>
+
+        <p className="mt-2 text-xs leading-relaxed text-slate-600">
+          Automatically scrubs customer name, email, phone, notes, private access tokens, payment
+          receipt screenshots, and email outbox payloads once a booking ended more than{" "}
+          <strong>{retention.retentionDays} days</strong> ago (cutoff:{" "}
+          <span className="font-semibold text-[#001F49]">
+            {formatClientVenueDateTime(retention.cutoffIso, venue.timezone)} ({venue.timezone})
+          </span>
+          ), while preserving anonymized booking schedules and statuses for KPIs and audit trails.
+        </p>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border border-[#DCE3EC] bg-[#F8FAFC] p-3.5">
+            <p className="text-xs font-semibold text-slate-600">Eligible past bookings due now</p>
+            <p className="mt-1 text-xl font-extrabold text-[#001F49]">
+              {retention.eligibleBookingsCount}
+            </p>
+            <p className="mt-0.5 text-xs text-slate-600">
+              {retention.eligibleReceiptsCount} receipt(s) • {retention.eligibleTokensCount} token(s)
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-[#DCE3EC] bg-[#F8FAFC] p-3.5">
+            <p className="text-xs font-semibold text-slate-600">Total anonymized bookings</p>
+            <p className="mt-1 text-xl font-extrabold text-[#00766B]">
+              {retention.totalAnonymizedCount}
+            </p>
+            <p className="mt-0.5 text-xs text-slate-600">Historical KPIs &amp; audit intact</p>
+          </div>
+
+          <div className="rounded-xl border border-[#DCE3EC] bg-[#F8FAFC] p-3.5">
+            <p className="text-xs font-semibold text-slate-600">Latest logged retention sweep</p>
+            {retention.lastRun ? (
+              <>
+                <p className="mt-1 text-sm font-bold text-[#001F49]">
+                  {formatClientVenueDateTime(retention.lastRun.ranAtIso, venue.timezone)}
+                </p>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  {retention.lastRun.triggerSource} • {retention.lastRun.bookingsAnonymized}{" "}
+                  anonymized
+                </p>
+              </>
+            ) : (
+              <p className="mt-1 text-sm font-semibold text-slate-600">
+                No logged purges yet (runs hourly in worker)
+              </p>
+            )}
+          </div>
+        </div>
+
+        {retentionNotice && (
+          <div
+            role="status"
+            className="mt-4 flex items-center gap-2 rounded-xl border border-[#00A99A] bg-[#E6F7F5] p-3 text-xs font-semibold text-[#005E55]"
+          >
+            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{retentionNotice}</span>
+          </div>
+        )}
+
+        <div className="mt-4 flex flex-wrap gap-3">
+          <button
+            type="button"
+            disabled={retentionBusy}
+            onClick={() => void handleRunRetention(true)}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#DCE3EC] bg-white px-4 text-sm font-bold text-[#001F49] hover:bg-slate-50 disabled:opacity-60"
+          >
+            {retentionBusy ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Eye className="h-4 w-4 text-[#00766B]" aria-hidden="true" />
+            )}
+            <span>Preview eligible records</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={retentionBusy}
+            onClick={() => void handleRunRetention(false)}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#001F49] px-5 text-sm font-bold text-white hover:bg-[#001533] disabled:opacity-60"
+          >
+            {retentionBusy ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span>Run retention sweep now</span>
+          </button>
+        </div>
+      </section>
 
       {/* Payment QR Code Settings */}
       <section
@@ -509,7 +652,9 @@ export function SettingsWorkspace({
           className="mt-3 overflow-x-auto rounded-xl bg-[#001F49] p-4 text-xs text-slate-100"
         >
 {`npm run admin:provision -- --email staff@venue.com --name "Staff Name" --password "StrongPassword123!"
-npm run admin:reset-password -- --email staff@venue.com --password "NewStrongPassword123!"`}
+npm run admin:reset-password -- --email staff@venue.com --password "NewStrongPassword123!"
+npm run retention:run -- --dry-run
+npm run retention:run`}
         </pre>
       </section>
 

@@ -18,6 +18,7 @@
     "db:seed:load": "tsx scripts/seed-load.ts",
     "admin:provision": "tsx scripts/admin-cli.ts provision",
     "admin:reset-password": "tsx scripts/admin-cli.ts reset-password",
+    "retention:run": "tsx scripts/retention-cli.ts",
     "db:backup": "tsx scripts/backup-db.ts",
     "db:restore": "tsx scripts/restore-db.ts",
     "test:regression": "vitest run",

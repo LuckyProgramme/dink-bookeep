@@ -78,7 +78,9 @@ All endpoints under `/api/admin/*` (except `POST /api/admin/auth/login`) require
 - `GET/POST /api/admin/courts`, `PATCH /api/admin/courts/:id` — manage courts & weekly operating hours (rejects conflicts with `409 CONFIGURATION_CONFLICT`).
 - `GET/POST /api/admin/blocks`, `DELETE /api/admin/blocks/:id` — manage dated blocked intervals.
 - `GET/POST /api/admin/closures`, `DELETE /api/admin/closures/:id` — manage venue-wide or court-specific special closures.
-- `GET/PATCH /api/admin/settings` — manage venue rules, `paymentInstructions`, and `retentionDays` (versions policy snapshots).
+- `GET/PATCH /api/admin/settings` — manage venue rules, `paymentInstructions`, and required `retentionDays` (default `30`, versions policy snapshots).
 - `POST/DELETE /api/admin/settings/payment-qr` — upload custom payment QR screenshot (`<= 5 MB`) or reset to default `/gcash-reference.jpeg`.
+- `GET /api/admin/retention` — returns active `retentionDays`, cutoff timestamp, eligible >cutoff record counts, total anonymized count, and latest `retention_runs` entry.
+- `POST /api/admin/retention` — `{ dryRun?: boolean }` -> previews or executes in-place customer PII anonymization (`bookings`, `booking_receipts`, `booking_private_tokens`, `notification_outbox`) and logs a batch summary `audit_events` row.
 - `GET /api/admin/notifications`, `POST /api/admin/notifications/:id/retry` — inspect email delivery failures and re-queue retries.
 - `GET /api/admin/audit` — read append-only audit log entries.

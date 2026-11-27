@@ -12,6 +12,7 @@ import {
   runExpiryCycle,
   runMaintenanceCleanupCycle,
   runOutboxCycle,
+  runRetentionCycle,
 } from "./processor";
 
 async function main() {
@@ -39,11 +40,15 @@ async function main() {
   logInfo("DinkVision durable worker started", {
     expiryIntervalMs: env.workerExpiryIntervalMs,
     outboxIntervalMs: env.workerOutboxIntervalMs,
+    retentionIntervalMs: env.workerRetentionIntervalMs,
     emailProvider: emailProvider.name,
   });
 
   let lastExpiryAt = 0;
   let lastCleanupAt = 0;
+  let lastRetentionAt = 0;
+  let lastRetentionSweepIso: string | null = null;
+  let lastRetentionAnonymized = 0;
 
   while (!stopping) {
     const loopStart = Date.now();
@@ -64,9 +69,18 @@ async function main() {
         lastCleanupAt = loopStart;
       }
 
+      if (loopStart - lastRetentionAt >= env.workerRetentionIntervalMs) {
+        const retentionRes = await runRetentionCycle(pool);
+        lastRetentionAt = loopStart;
+        lastRetentionSweepIso = retentionRes.ranAtIso;
+        lastRetentionAnonymized = retentionRes.bookingsAnonymized;
+      }
+
       await recordWorkerHeartbeat(pool, "dinkvision-worker", "OK", {
         expiredCount,
         ...outboxStats,
+        lastRetentionSweepIso,
+        lastRetentionAnonymized,
         emailProvider: emailProvider.name,
       });
     } catch (err) {

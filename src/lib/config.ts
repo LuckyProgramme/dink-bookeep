@@ -8,6 +8,7 @@ export const PRD_DEFAULTS = {
   bookingWindowDays: 30,
   minNoticeMinutes: 60,
   holdDurationMinutes: 30,
+  defaultRetentionDays: 30,
   privateTokenRetentionDaysAfterEnd: 30,
   adminSessionCookieName: "dv_admin_session",
   adminCsrfCookieName: "dv_admin_csrf",
@@ -55,6 +56,10 @@ export function getEnv() {
     rateLimitAdminLoginPerMin: Math.max(1, Number(process.env.RATE_LIMIT_ADMIN_LOGIN_PER_MIN ?? "10")),
     workerExpiryIntervalMs: Math.max(1000, Number(process.env.WORKER_EXPIRY_INTERVAL_MS ?? "15000")),
     workerOutboxIntervalMs: Math.max(1000, Number(process.env.WORKER_OUTBOX_INTERVAL_MS ?? "5000")),
+    workerRetentionIntervalMs: Math.max(
+      60_000,
+      Number(process.env.WORKER_RETENTION_INTERVAL_MS ?? "3600000"),
+    ),
     workerMaxAttempts: Math.max(1, Number(process.env.WORKER_MAX_ATTEMPTS ?? "5")),
     workerRetryBaseMs: Math.max(500, Number(process.env.WORKER_RETRY_BASE_MS ?? "5000")),
     dockerPostgresContainer: process.env.DOCKER_POSTGRES_CONTAINER ?? "dinkvision-postgres",

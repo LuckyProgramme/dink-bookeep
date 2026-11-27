@@ -21,6 +21,7 @@ import {
   resolveCourtEffectiveHoursForDate,
   validateBookingIntervalAgainstPolicy,
 } from "./policy";
+import { getRetentionStatusSummary } from "./retention";
 import type {
   BookingReceiptSummary,
   BookingSource,
@@ -54,6 +55,7 @@ interface BookingDbRow {
   policy_version: number;
   row_version: number;
   created_at: Date;
+  anonymized_at: Date | null;
   receipt_id: string | null;
   receipt_filename: string | null;
   receipt_mime: AllowedImageMime | null;
@@ -86,6 +88,7 @@ function mapBookingRow(r: BookingDbRow): BookingSummaryAdmin {
     policyVersion: r.policy_version,
     rowVersion: r.row_version,
     createdAtIso: r.created_at.toISOString(),
+    anonymizedAtIso: r.anonymized_at ? r.anonymized_at.toISOString() : null,
     currentReceipt: r.receipt_id
       ? {
           id: r.receipt_id,
@@ -107,7 +110,7 @@ const BOOKING_SELECT_WITH_RECEIPT = `
     b.reference, b.customer_name, b.customer_email, b.customer_phone,
     b.starts_at, b.ends_at, b.status, b.source, b.expires_at, b.checked_in_at,
     b.cancellation_requested_at, b.cancellation_request_note, b.decision_reason,
-    b.decided_at, b.policy_version, b.row_version, b.created_at,
+    b.decided_at, b.policy_version, b.row_version, b.created_at, b.anonymized_at,
     cr.id AS receipt_id, cr.original_filename AS receipt_filename,
     cr.mime_type AS receipt_mime, cr.size_bytes AS receipt_size_bytes,
     cr.payment_reference AS receipt_payment_reference,
@@ -1514,6 +1517,8 @@ export async function getAdminOverview(pool: Pool = getPool(), nowOverride?: Dat
     details: Record<string, unknown>;
   }>(`SELECT worker_name, last_beat_at, status, details FROM worker_heartbeats ORDER BY worker_name ASC`);
 
+  const retention = await getRetentionStatusSummary(pool, now);
+
   const row = summaryRes.rows[0]!;
   const oldestPendingAgeSeconds = row.oldest_pending_outbox
     ? Math.max(0, Math.floor((now.getTime() - row.oldest_pending_outbox.getTime()) / 1000))
@@ -1521,6 +1526,7 @@ export async function getAdminOverview(pool: Pool = getPool(), nowOverride?: Dat
 
   return {
     venue,
+    retention,
     todayLocal,
     serverNowIso: now.toISOString(),
     metrics: {
@@ -1531,7 +1537,7 @@ export async function getAdminOverview(pool: Pool = getPool(), nowOverride?: Dat
       failedNotifications: Number(row.failed_notifications),
       oldestPendingOutboxAgeSeconds: oldestPendingAgeSeconds,
       outboxBacklogAlert: oldestPendingAgeSeconds > 300,
-      retentionConfigured: venue.retentionDays !== null,
+      retentionConfigured: venue.retentionDays >= 1,
     },
     workers: workerRes.rows.map((w) => ({
       workerName: w.worker_name,
@@ -1602,16 +1608,24 @@ export async function retryNotification(
       booking_id: string;
       status: NotificationStatus;
       event_type: NotificationEventType;
+      anonymized_at: Date | null;
     }>(
-      `SELECT id, booking_id, status, event_type
-       FROM notification_outbox
-       WHERE id = $1
-       FOR UPDATE`,
+      `SELECT n.id, n.booking_id, n.status, n.event_type, b.anonymized_at
+       FROM notification_outbox n
+       JOIN bookings b ON b.id = n.booking_id
+       WHERE n.id = $1
+       FOR UPDATE OF n`,
       [notificationId],
     );
     const row = res.rows[0];
     if (!row) {
       throw new NotFoundError("Notification record not found.");
+    }
+    if (row.anonymized_at) {
+      throw new ConflictError(
+        "BOOKING_ANONYMIZED",
+        "Cannot retry notification because customer data was anonymized by the retention policy.",
+      );
     }
     if (row.status === "SENT" || row.status === "SUPPRESSED") {
       throw new ConflictError(

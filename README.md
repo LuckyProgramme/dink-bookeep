@@ -70,8 +70,10 @@ One-venue, multi-court pickleball court reservation application built with Next.
 npm run typecheck
 npm run lint
 npm run build
-npm run test:regression        # T01-T10, T12 & T13 against real Postgres (dinkvision_test)
+npm run test:regression        # T01-T10 & T12-T14 against real Postgres (dinkvision_test)
 npm run test:e2e               # T11 + player-to-admin Playwright + axe-core AA + screenshots
+npm run retention:run -- --dry-run  # Preview expired >30d customer records eligible for scrubbing
+npm run retention:run          # Execute in-place customer PII anonymization sweep
 npm run db:backup              # Encrypted pg_dump backup to backups/*.sql.enc
 npm run db:restore             # Isolated restore + schema/constraint/auth verification
 npm run db:seed:load           # 10 courts, 90 days, 10,800 bookings in dinkvision_load

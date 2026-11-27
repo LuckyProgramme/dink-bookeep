@@ -16,6 +16,7 @@ import type { AdminSessionContext } from "@/lib/auth/admin";
 import { type AllowedImageMime, validateImageBuffer } from "@/lib/image-validation";
 import { expireDuePendingBookingsForCourts } from "./expiry";
 import { getPrimaryVenue } from "./policy";
+import { getRetentionStatusSummary } from "./retention";
 
 export interface ScheduleConflictItem {
   kind: "BOOKING" | "BLOCK";
@@ -30,7 +31,10 @@ export interface ScheduleConflictItem {
 }
 
 export async function getVenueSettingsAdmin(pool: Pool = getPool()) {
-  const venue = await getPrimaryVenue(pool);
+  const [venue, retention] = await Promise.all([
+    getPrimaryVenue(pool),
+    getRetentionStatusSummary(pool),
+  ]);
   const snapshots = await pool.query<{
     policy_version: number;
     snapshot: Record<string, unknown>;
@@ -46,6 +50,7 @@ export async function getVenueSettingsAdmin(pool: Pool = getPool()) {
 
   return {
     venue,
+    retention,
     policyHistory: snapshots.rows.map((s) => ({
       policyVersion: s.policy_version,
       snapshot: s.snapshot,
@@ -70,7 +75,7 @@ export async function updateVenueSettingsAdmin(
     approvalServiceHoursNote: string;
     adminNotificationEmail: string;
     paymentInstructions: string;
-    retentionDays: number | null;
+    retentionDays: number;
   },
   nowOverride?: Date,
 ) {
@@ -96,7 +101,7 @@ export async function updateVenueSettingsAdmin(
       policy_version: number;
       row_version: number;
       hold_duration_minutes: number;
-      retention_days: number | null;
+      retention_days: number;
     }>(`SELECT id, timezone, policy_version, row_version, hold_duration_minutes, retention_days FROM venues ORDER BY created_at ASC LIMIT 1 FOR UPDATE`);
 
     const current = venueRes.rows[0];

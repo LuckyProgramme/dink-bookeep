@@ -72,7 +72,7 @@ async function seed() {
            max_duration_minutes, booking_window_days, min_notice_minutes,
            hold_duration_minutes, approval_service_hours_note, admin_notification_email,
            retention_days, policy_version
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL, 1)
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 30, 1)
          RETURNING id`,
         [
           PRD_DEFAULTS.venueSlug,
@@ -103,7 +103,7 @@ async function seed() {
             bookingWindowDays: PRD_DEFAULTS.bookingWindowDays,
             minNoticeMinutes: PRD_DEFAULTS.minNoticeMinutes,
             holdDurationMinutes: PRD_DEFAULTS.holdDurationMinutes,
-            retentionDays: null,
+            retentionDays: 30,
           }),
         ],
       );
@@ -156,6 +156,7 @@ async function seed() {
       const nowManila = DateTime.now().setZone(PRD_DEFAULTS.timezone);
       const tomorrow = nowManila.plus({ days: 1 }).startOf("day");
       const yesterday = nowManila.minus({ days: 1 }).startOf("day");
+      const thirtyFiveDaysAgo = nowManila.minus({ days: 35 }).startOf("day");
 
       const toUtc = (base: DateTime, hour: number) =>
         base.set({ hour, minute: 0, second: 0, millisecond: 0 }).toUTC().toJSDate();
@@ -288,6 +289,22 @@ async function seed() {
           newValue: { reference: ref, status: spec.status },
         });
       };
+
+      // Historical booking > 30 days old (demonstrates 30-day customer data retention sweep)
+      await insertBooking({
+        courtIdx: 0,
+        day: thirtyFiveDaysAgo,
+        startHour: 9,
+        durationHours: 1,
+        name: "Elena Navarro",
+        email: "elena.navarro@example.test",
+        phone: "+639171112200",
+        status: "COMPLETED",
+        source: "GUEST_WEB",
+        allocate: false,
+        checkedIn: true,
+        receiptRef: "GCash Ref # 5500 1122 3344",
+      });
 
       // Yesterday historical bookings
       await insertBooking({

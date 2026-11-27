@@ -587,7 +587,7 @@ export async function uploadBookingReceipt(
       entityId: booking.id,
       bookingId: booking.id,
       action: isReplacement ? "RECEIPT_REPLACED" : "RECEIPT_UPLOADED",
-      reason: cleanRefNote,
+      reason: null,
       previousValue: { status: booking.status, rowVersion: booking.row_version },
       newValue: {
         status: "PENDING",
@@ -597,7 +597,7 @@ export async function uploadBookingReceipt(
         sizeBytes: validated.sizeBytes,
         sha256Hex: validated.sha256Hex,
       },
-      metadata: { reference: booking.reference },
+      metadata: { reference: booking.reference, hasPaymentReference: Boolean(cleanRefNote) },
     });
 
     const emailPayload: EmailTemplatePayload = {
@@ -793,10 +793,10 @@ export async function requestBookingCancellation(
       entityId: booking.id,
       bookingId: booking.id,
       action: "CANCELLATION_REQUESTED",
-      reason: cleanNote,
+      reason: null,
       previousValue: { cancellationRequestedAt: null },
       newValue: { cancellationRequestedAt: now.toISOString(), status: booking.status },
-      metadata: { reference: booking.reference },
+      metadata: { reference: booking.reference, hasCancellationNote: Boolean(cleanNote) },
     });
 
     const emailPayload: EmailTemplatePayload = {

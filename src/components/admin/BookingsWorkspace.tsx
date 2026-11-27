@@ -280,7 +280,14 @@ export function BookingsWorkspace({
                     <span className="font-mono font-bold text-[#001F49]">{b.reference}</span>
                     <StatusBadge status={b.status} size="sm" />
                   </div>
-                  <p className="mt-1 font-bold text-[#001F49]">{b.customerName}</p>
+                  <p className="mt-1 flex items-center gap-1.5 font-bold text-[#001F49]">
+                    <span>{b.customerName}</span>
+                    {b.anonymizedAtIso && (
+                      <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-800">
+                        Anonymized
+                      </span>
+                    )}
+                  </p>
                   <p className="text-slate-600">
                     {b.courtName} • {formatClientVenueDate(b.startsAtIso, tz)}
                   </p>
@@ -589,8 +596,13 @@ export function BookingsWorkspace({
                             className="flex items-center justify-between gap-2 rounded-lg border border-[#DCE3EC] bg-slate-50 p-2.5 text-left text-xs hover:border-[#00766B]"
                           >
                             <div>
-                              <span className="font-bold text-[#001F49]">{b.customerName}</span> •{" "}
-                              {b.courtName}
+                              <span className="font-bold text-[#001F49]">{b.customerName}</span>
+                              {b.anonymizedAtIso && (
+                                <span className="ml-1.5 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-800">
+                                  Anonymized
+                                </span>
+                              )}{" "}
+                              • {b.courtName}
                               <div className="text-slate-600">
                                 {formatClientTimeRange(b.startsAtIso, b.endsAtIso, tz)}
                               </div>
@@ -627,7 +639,14 @@ export function BookingsWorkspace({
                       </span>
                       <StatusBadge status={b.status} size="sm" />
                     </div>
-                    <div className="text-sm font-bold text-[#001F49]">{b.customerName}</div>
+                    <div className="flex items-center gap-1.5 text-sm font-bold text-[#001F49]">
+                      <span>{b.customerName}</span>
+                      {b.anonymizedAtIso && (
+                        <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-800">
+                          Anonymized
+                        </span>
+                      )}
+                    </div>
                     <div className="text-xs text-slate-700">
                       {b.courtName} • {formatClientTimeRange(b.startsAtIso, b.endsAtIso, tz)}
                     </div>

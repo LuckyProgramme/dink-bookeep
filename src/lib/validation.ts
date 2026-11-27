@@ -193,5 +193,13 @@ export const updateVenueSettingsSchema = z.object({
     .trim()
     .min(10, "Payment instructions must be at least 10 characters.")
     .max(1000, "Payment instructions must be 1000 characters or fewer."),
-  retentionDays: z.number().int().min(1).max(3650).nullable(),
+  retentionDays: z
+    .number()
+    .int()
+    .min(1, "Retention period must be at least 1 day.")
+    .max(3650, "Retention period must be 3650 days or fewer."),
+});
+
+export const adminRunRetentionSchema = z.object({
+  dryRun: z.boolean().optional().default(false),
 });

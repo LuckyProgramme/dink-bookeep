@@ -1,5 +1,5 @@
 const SENSITIVE_KEY_PATTERN =
-  /email|phone|mobile|token|password|secret|cookie|authorization|privateurl|private_url|customer_name|fullname|full_name/i;
+  /email|phone|mobile|token|password|secret|cookie|authorization|privateurl|private_url|customer_name|customername|fullname|full_name|cancellationnote|cancellation_note|paymentreference|payment_reference/i;
 
 export function redactValue(value: unknown): unknown {
   if (value === null || value === undefined) return value;

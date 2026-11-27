@@ -5,7 +5,13 @@ import { SettingsWorkspace } from "@/components/admin/SettingsWorkspace";
 export const dynamic = "force-dynamic";
 
 export default async function AdminSettingsPage() {
-  const { venue, policyHistory } = await getVenueSettingsAdmin(getPool());
+  const { venue, retention, policyHistory } = await getVenueSettingsAdmin(getPool());
 
-  return <SettingsWorkspace initialVenue={venue} initialHistory={policyHistory} />;
+  return (
+    <SettingsWorkspace
+      initialVenue={venue}
+      initialRetention={retention}
+      initialHistory={policyHistory}
+    />
+  );
 }

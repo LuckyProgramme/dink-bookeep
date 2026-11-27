@@ -55,6 +55,13 @@ import {
   updateVenueSettingsAdmin,
   uploadVenuePaymentQrAdmin,
 } from "../../src/lib/booking/config-service";
+import {
+  ANONYMIZED_CUSTOMER_EMAIL,
+  ANONYMIZED_CUSTOMER_NAME,
+  ANONYMIZED_CUSTOMER_PHONE,
+  getRetentionStatusSummary,
+  runCustomerDataRetention,
+} from "../../src/lib/booking/retention";
 import type { EmailProvider } from "../../src/lib/email/provider";
 import { runExpiryCycle, runOutboxCycle } from "../../src/worker/processor";
 
@@ -62,6 +69,7 @@ import { runExpiryCycle, runOutboxCycle } from "../../src/worker/processor";
 import * as PublicReceiptRoute from "../../src/app/api/public/bookings/receipt/route";
 import * as PublicPaymentQrRoute from "../../src/app/api/public/venue/payment-qr/route";
 import * as AdminOverviewRoute from "../../src/app/api/admin/overview/route";
+import * as AdminRetentionRoute from "../../src/app/api/admin/retention/route";
 import * as AdminBookingsRoute from "../../src/app/api/admin/bookings/route";
 import * as AdminBookingDetailRoute from "../../src/app/api/admin/bookings/[id]/route";
 import * as AdminReceiptRoute from "../../src/app/api/admin/bookings/[id]/receipt/route";
@@ -117,6 +125,7 @@ async function resetTestDatabase(): Promise<FixtureState> {
       idempotency_keys,
       booking_private_tokens,
       booking_receipts,
+      retention_runs,
       allocations,
       bookings,
       court_blocks,
@@ -144,8 +153,8 @@ async function resetTestDatabase(): Promise<FixtureState> {
     `INSERT INTO venues (
        slug, name, timezone, slot_interval_minutes, min_duration_minutes,
        max_duration_minutes, booking_window_days, min_notice_minutes,
-       hold_duration_minutes, admin_notification_email, retention_days, policy_version
-     ) VALUES ($1, $2, 'Asia/Manila', 60, 60, 120, 30, 60, 30, 'desk@dinkvision.local', 90, 1)
+       hold_duration_minutes, admin_notification_email, policy_version
+     ) VALUES ($1, $2, 'Asia/Manila', 60, 60, 120, 30, 60, 30, 'desk@dinkvision.local', 1)
      RETURNING id`,
     [PRD_DEFAULTS.venueSlug, PRD_DEFAULTS.venueName],
   );
@@ -184,7 +193,7 @@ async function resetTestDatabase(): Promise<FixtureState> {
   };
 }
 
-describe("DinkVision PRD Regression Suite (T01-T13)", () => {
+describe("DinkVision PRD Regression Suite (T01-T14)", () => {
   beforeAll(async () => {
     await runMigrations(TEST_DB_URL);
     pool = getPool(TEST_DB_URL);
@@ -849,6 +858,16 @@ describe("DinkVision PRD Regression Suite (T01-T13)", () => {
         name: "DELETE payment-qr",
         isMutation: true,
         call: (h) => AdminPaymentQrRoute.DELETE(new NextRequest("http://localhost:3000/api/admin/settings/payment-qr", { method: "DELETE", headers: h })),
+      },
+      {
+        name: "GET retention",
+        isMutation: false,
+        call: (h) => AdminRetentionRoute.GET(new NextRequest("http://localhost:3000/api/admin/retention", { headers: h })),
+      },
+      {
+        name: "POST retention",
+        isMutation: true,
+        call: (h) => AdminRetentionRoute.POST(new NextRequest("http://localhost:3000/api/admin/retention", { method: "POST", headers: h, body: "{}" })),
       },
     ];
 
@@ -1626,5 +1645,284 @@ describe("DinkVision PRD Regression Suite (T01-T13)", () => {
     const resetPolicy = await resetVenuePaymentQrAdmin(pool, fixture.admin);
     expect(resetPolicy.hasCustomPaymentQr).toBe(false);
     expect(resetPolicy.paymentQrUrl).toBe("/gcash-reference.jpeg");
+  });
+
+  it("T14 • Customer data retention: 30-day default, dry-run preview, in-place PII/receipt/token/outbox scrubbing, unmarked past handling, window boundaries, and clean audit_events", async () => {
+    const [court1, court2, court3] = fixture.courtIds;
+
+    // 1. Verify default 30-day retention policy on newly provisioned venue
+    const initialStatus = await getRetentionStatusSummary(pool, BASE_NOW);
+    expect(initialStatus.retentionDays).toBe(30);
+    expect(initialStatus.eligibleBookingsCount).toBe(0);
+
+    // Past reference point: Oct 30, 2026 08:00 Manila (32 days before BASE_NOW Dec 01, 2026 08:00 Manila)
+    const oct30Now = new Date("2026-10-30T00:00:00.000Z");
+
+    // Past Booking 1 (>30d ended): COMPLETED with receipt + cancellation note + failed outbox
+    const oldCompleted = await createGuestBookingRequest(
+      pool,
+      {
+        courtId: court1,
+        startsAt: manilaIso("2026-10-31", 9),
+        durationMinutes: 60,
+        customerName: "Pii Target Alpha",
+        customerEmail: "alpha.secret@example.test",
+        customerPhone: "+639179990001",
+      },
+      "t14-old-completed",
+      oct30Now,
+    );
+    await uploadBookingReceipt(
+      pool,
+      oldCompleted.rawToken,
+      {
+        buffer: TEST_PNG,
+        originalFilename: "alpha-gcash.png",
+        paymentReference: "SECRET-GCASH-REF-ALPHA",
+      },
+      oct30Now,
+    );
+    await requestBookingCancellation(
+      pool,
+      oldCompleted.rawToken,
+      "Secret medical note Alpha",
+      oct30Now,
+    );
+    await confirmPendingBooking(pool, fixture.admin, oldCompleted.bookingId, 3, oct30Now);
+    await completeBooking(
+      pool,
+      fixture.admin,
+      oldCompleted.bookingId,
+      4,
+      new Date(manilaIso("2026-10-31", 11)),
+    );
+    const failedNotifRes = await pool.query<{ id: string }>(
+      `UPDATE notification_outbox
+       SET status = 'FAILED', last_error = 'Simulated past SMTP outage'
+       WHERE booking_id = $1 AND event_type = 'BOOKING_CONFIRMED'
+       RETURNING id`,
+      [oldCompleted.bookingId],
+    );
+    const failedNotifId = failedNotifRes.rows[0]!.id;
+
+    // Past Booking 2 (>30d ended): Unmarked CONFIRMED (staff never marked Completed/No-show)
+    const oldUnmarkedConfirmed = await createGuestBookingRequest(
+      pool,
+      {
+        courtId: court1,
+        startsAt: manilaIso("2026-10-31", 11),
+        durationMinutes: 60,
+        customerName: "Pii Target Beta",
+        customerEmail: "beta.secret@example.test",
+        customerPhone: "+639179990002",
+      },
+      "t14-old-unmarked",
+      oct30Now,
+    );
+    await uploadBookingReceipt(
+      pool,
+      oldUnmarkedConfirmed.rawToken,
+      {
+        buffer: TEST_PNG,
+        originalFilename: "beta-gcash.png",
+        paymentReference: "SECRET-GCASH-REF-BETA",
+      },
+      oct30Now,
+    );
+    await confirmPendingBooking(pool, fixture.admin, oldUnmarkedConfirmed.bookingId, 2, oct30Now);
+
+    // Past Booking 3 (>30d ended): Stuck AWAITING_PAYMENT_PROOF on Court 03 (untouched by inline expiry)
+    const oldStuckAwaiting = await createGuestBookingRequest(
+      pool,
+      {
+        courtId: court3,
+        startsAt: manilaIso("2026-10-31", 14),
+        durationMinutes: 60,
+        customerName: "Pii Target Gamma",
+        customerEmail: "gamma.secret@example.test",
+        customerPhone: "+639179990003",
+      },
+      "t14-old-awaiting",
+      oct30Now,
+    );
+
+    // Protected Booking 4 (29 days ago — inside 30-day retention window, must NOT be scrubbed)
+    const nov01Now = new Date("2026-11-01T00:00:00.000Z");
+    const recent29d = await createGuestBookingRequest(
+      pool,
+      {
+        courtId: court1,
+        startsAt: manilaIso("2026-11-02", 9),
+        durationMinutes: 60,
+        customerName: "Recent Protected Player",
+        customerEmail: "recent.keep@example.test",
+        customerPhone: "+639178880004",
+      },
+      "t14-recent-29d",
+      nov01Now,
+    );
+    await uploadBookingReceipt(
+      pool,
+      recent29d.rawToken,
+      {
+        buffer: TEST_PNG,
+        originalFilename: "recent-keep.png",
+        paymentReference: "KEEP-GCASH-29D",
+      },
+      nov01Now,
+    );
+    await confirmPendingBooking(pool, fixture.admin, recent29d.bookingId, 2, nov01Now);
+    await completeBooking(
+      pool,
+      fixture.admin,
+      recent29d.bookingId,
+      3,
+      new Date(manilaIso("2026-11-02", 11)),
+    );
+
+    // Protected Booking 5 (Future reservation tomorrow — must NOT be scrubbed)
+    const upcomingTomorrow = await createGuestBookingRequest(
+      pool,
+      {
+        courtId: court2,
+        startsAt: manilaIso("2026-12-02", 10),
+        durationMinutes: 60,
+        customerName: "Future Protected Player",
+        customerEmail: "future.keep@example.test",
+        customerPhone: "+639178880005",
+      },
+      "t14-future-keep",
+      BASE_NOW,
+    );
+    await uploadBookingReceipt(
+      pool,
+      upcomingTomorrow.rawToken,
+      {
+        buffer: TEST_PNG,
+        originalFilename: "future-keep.png",
+        paymentReference: "KEEP-GCASH-FUTURE",
+      },
+      BASE_NOW,
+    );
+
+    // 2. Dry-run preview calculates exact counts without mutating database
+    const preview = await getRetentionStatusSummary(pool, BASE_NOW);
+    expect(preview.eligibleBookingsCount).toBe(3);
+    expect(preview.eligibleReceiptsCount).toBe(2);
+    expect(preview.eligibleTokensCount).toBe(3);
+
+    const dryRunRes = await runCustomerDataRetention(pool, {
+      dryRun: true,
+      triggerSource: "CLI",
+      nowOverride: BASE_NOW,
+    });
+    expect(dryRunRes.dryRun).toBe(true);
+    expect(dryRunRes.bookingsAnonymized).toBe(3);
+    expect(dryRunRes.receiptsDeleted).toBe(2);
+
+    const alphaBeforeSweep = await getAdminBookingDetail(pool, oldCompleted.bookingId);
+    expect(alphaBeforeSweep.booking.customerName).toBe("Pii Target Alpha");
+    expect(alphaBeforeSweep.receipts).toHaveLength(1);
+
+    // 3. Execute retention sweep -> scrubs the 3 expired bookings atomically
+    const sweepRes = await runCustomerDataRetention(pool, {
+      triggerSource: "ADMIN",
+      actorId: fixture.admin.adminUserId,
+      triggeredByLabel: fixture.admin.email,
+      nowOverride: BASE_NOW,
+    });
+    expect(sweepRes.dryRun).toBe(false);
+    expect(sweepRes.bookingsAnonymized).toBe(3);
+    expect(sweepRes.receiptsDeleted).toBe(2);
+    expect(sweepRes.tokensDeleted).toBe(3);
+    expect(sweepRes.allocationsReleased).toBe(2);
+
+    // 4. Verify in-place anonymization, status preservation, receipt & token deletion, and outbox scrubbing
+    const alphaAfter = await getAdminBookingDetail(pool, oldCompleted.bookingId);
+    expect(alphaAfter.booking.status).toBe("COMPLETED");
+    expect(alphaAfter.booking.reference).toBe(oldCompleted.reference);
+    expect(alphaAfter.booking.customerName).toBe(ANONYMIZED_CUSTOMER_NAME);
+    expect(alphaAfter.booking.customerEmail).toBe(ANONYMIZED_CUSTOMER_EMAIL);
+    expect(alphaAfter.booking.customerPhone).toBe(ANONYMIZED_CUSTOMER_PHONE);
+    expect(alphaAfter.booking.cancellationRequestNote).toBeNull();
+    expect(alphaAfter.booking.anonymizedAtIso).not.toBeNull();
+    expect(alphaAfter.receipts).toHaveLength(0);
+
+    const betaAfter = await getAdminBookingDetail(pool, oldUnmarkedConfirmed.bookingId);
+    expect(betaAfter.booking.status).toBe("CONFIRMED");
+    expect(betaAfter.booking.anonymizedAtIso).not.toBeNull();
+    const betaActiveAlloc = await pool.query<{ c: string }>(
+      `SELECT COUNT(*)::text AS c FROM allocations WHERE booking_id = $1 AND is_active = true`,
+      [oldUnmarkedConfirmed.bookingId],
+    );
+    expect(Number(betaActiveAlloc.rows[0]!.c)).toBe(0);
+
+    const gammaAfter = await getAdminBookingDetail(pool, oldStuckAwaiting.bookingId);
+    expect(gammaAfter.booking.status).toBe("EXPIRED");
+    expect(gammaAfter.booking.anonymizedAtIso).not.toBeNull();
+
+    // Old private links and receipt binaries return 404
+    await expect(
+      getPrivateBookingStatus(pool, oldCompleted.rawToken, BASE_NOW),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    await expect(
+      getAdminBookingReceiptBinary(pool, oldCompleted.bookingId),
+    ).rejects.toBeInstanceOf(NotFoundError);
+
+    // Scrubbed failed notification is SUPPRESSED and rejects admin retry
+    await expect(
+      retryNotification(pool, fixture.admin, failedNotifId),
+    ).rejects.toMatchObject({ code: "BOOKING_ANONYMIZED" });
+
+    const outboxDump = await pool.query(
+      `SELECT recipient_email, payload, encrypted_private_url, status
+       FROM notification_outbox
+       WHERE booking_id = ANY($1::uuid[])`,
+      [[oldCompleted.bookingId, oldUnmarkedConfirmed.bookingId, oldStuckAwaiting.bookingId]],
+    );
+    const outboxJson = JSON.stringify(outboxDump.rows);
+    expect(outboxJson).not.toContain("Pii Target");
+    expect(outboxJson).not.toContain("alpha.secret");
+    expect(outboxJson).not.toContain("beta.secret");
+    expect(outboxJson).not.toContain("gamma.secret");
+    expect(outboxJson).not.toContain("SECRET-GCASH-REF");
+    expect(outboxJson).not.toContain("Secret medical note");
+
+    // Admin search for old PII returns zero results
+    const searchByOldName = await getAdminBookingsView(pool, {
+      date: "2026-10-31",
+      view: "day",
+      search: "Pii Target",
+      nowOverride: BASE_NOW,
+    });
+    expect(searchByOldName.searchResults).toEqual([]);
+
+    // 5. Verify 29-day-old and upcoming bookings remain completely intact
+    const recentAfter = await getAdminBookingDetail(pool, recent29d.bookingId);
+    expect(recentAfter.booking.customerName).toBe("Recent Protected Player");
+    expect(recentAfter.booking.customerEmail).toBe("recent.keep@example.test");
+    expect(recentAfter.booking.anonymizedAtIso).toBeNull();
+    expect(recentAfter.receipts).toHaveLength(1);
+
+    const futurePriv = await getPrivateBookingStatus(pool, upcomingTomorrow.rawToken, BASE_NOW);
+    expect(futurePriv.status).toBe("PENDING");
+    expect(futurePriv.currentReceipt?.paymentReference).toBe("KEEP-GCASH-FUTURE");
+
+    // 6. Immediate repeat sweep is an idempotent no-op
+    const repeatRes = await runCustomerDataRetention(pool, {
+      triggerSource: "WORKER",
+      nowOverride: BASE_NOW,
+    });
+    expect(repeatRes.bookingsAnonymized).toBe(0);
+
+    // 7. Immutable audit_events contains batch summary and zero player PII / guest notes
+    const auditDump = await pool.query(`SELECT * FROM audit_events`);
+    const auditSerialized = JSON.stringify(auditDump.rows);
+    expect(auditSerialized).toContain("CUSTOMER_DATA_RETENTION_SWEEP");
+    expect(auditSerialized).not.toContain("Pii Target");
+    expect(auditSerialized).not.toContain("alpha.secret");
+    expect(auditSerialized).not.toContain("9990001");
+    expect(auditSerialized).not.toContain("SECRET-GCASH-REF");
+    expect(auditSerialized).not.toContain("Secret medical note");
   });
 });

@@ -42,7 +42,7 @@ export async function getPrimaryVenue(db: DbQueryable): Promise<VenuePolicy> {
     payment_qr_url: string | null;
     has_custom_qr: boolean;
     payment_qr_updated_at: Date | null;
-    retention_days: number | null;
+    retention_days: number;
     policy_version: number;
     row_version: number;
   }>(
@@ -84,7 +84,7 @@ export async function getPrimaryVenue(db: DbQueryable): Promise<VenuePolicy> {
     paymentInstructions: row.payment_instructions,
     paymentQrUrl,
     hasCustomPaymentQr: row.has_custom_qr,
-    retentionDays: row.retention_days,
+    retentionDays: row.retention_days ?? 30,
     policyVersion: row.policy_version,
     rowVersion: row.row_version,
   };

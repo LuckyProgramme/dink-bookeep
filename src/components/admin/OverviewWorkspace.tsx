@@ -1,22 +1,30 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useState } from "react";
 import {
   AlertTriangle,
-  Bell,
   CheckCircle2,
   Loader2,
   MailWarning,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
 } from "lucide-react";
-import type { NotificationEventType, NotificationStatus, VenuePolicy } from "@/lib/booking/types";
+import type {
+  NotificationEventType,
+  NotificationStatus,
+  RetentionStatusSummary,
+  RetentionSweepResult,
+  VenuePolicy,
+} from "@/lib/booking/types";
 import { adminFetch } from "@/lib/client/admin-api";
 import { formatClientVenueDateTime } from "@/lib/client/format";
 
 export interface OverviewInitialData {
   overview: {
     venue: VenuePolicy;
+    retention: RetentionStatusSummary;
     todayLocal: string;
     serverNowIso: string;
     metrics: {
@@ -68,6 +76,8 @@ export function OverviewWorkspace({ initialData }: { initialData: OverviewInitia
   const [auditSearch, setAuditSearch] = useState("");
   const [loading, setLoading] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [runningRetention, setRunningRetention] = useState(false);
+  const [retentionNotice, setRetentionNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const tz = data.overview.venue.timezone;
@@ -105,6 +115,26 @@ export function OverviewWorkspace({ initialData }: { initialData: OverviewInitia
       setError(err instanceof Error ? err.message : "Failed to queue notification retry.");
     } finally {
       setRetryingId(null);
+    }
+  };
+
+  const handleRunRetentionNow = async () => {
+    setRunningRetention(true);
+    setError(null);
+    setRetentionNotice(null);
+    try {
+      const res = await adminFetch<{ result: RetentionSweepResult }>("/api/admin/retention", {
+        method: "POST",
+        body: JSON.stringify({ dryRun: false }),
+      });
+      await refreshAll();
+      setRetentionNotice(
+        `Retention sweep completed: ${res.result.bookingsAnonymized} expired booking(s) anonymized.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to run retention sweep.");
+    } finally {
+      setRunningRetention(false);
     }
   };
 
@@ -187,20 +217,17 @@ export function OverviewWorkspace({ initialData }: { initialData: OverviewInitia
             </div>
           </div>
         )}
-
-        {!data.overview.metrics.retentionConfigured && (
-          <div
-            role="status"
-            className="flex items-start gap-2.5 rounded-xl border border-[#DCE3EC] bg-white p-3.5 text-sm text-slate-800"
-          >
-            <Bell className="mt-0.5 h-5 w-5 shrink-0 text-[#00766B]" aria-hidden="true" />
-            <div>
-              <strong>Pre-launch checklist reminder:</strong> Customer-data retention days are not
-              configured yet. Set a retention period in Venue Settings before public launch.
-            </div>
-          </div>
-        )}
       </div>
+
+      {retentionNotice && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-xl border border-[#00A99A] bg-[#E6F7F5] p-3 text-sm font-semibold text-[#005E55]"
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{retentionNotice}</span>
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-sm text-rose-900">
@@ -240,6 +267,55 @@ export function OverviewWorkspace({ initialData }: { initialData: OverviewInitia
           </p>
         </div>
       </div>
+
+      {/* Customer Data Retention Summary */}
+      <section
+        aria-label="Customer data retention status"
+        className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#DCE3EC] bg-white p-4 shadow-sm sm:px-5"
+      >
+        <div className="flex items-start gap-3">
+          <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[#00766B]" aria-hidden="true" />
+          <div className="text-xs text-slate-700">
+            <p className="text-sm font-extrabold text-[#001F49]">
+              Customer Data Retention ({data.overview.retention.retentionDays}-day window)
+            </p>
+            <p className="mt-0.5">
+              Due for anonymization now:{" "}
+              <strong className="text-[#001F49]">
+                {data.overview.retention.eligibleBookingsCount}
+              </strong>{" "}
+              • Total anonymized:{" "}
+              <strong className="text-[#001F49]">
+                {data.overview.retention.totalAnonymizedCount}
+              </strong>
+              {data.overview.retention.lastRun && (
+                <>
+                  {" "}
+                  • Last sweep:{" "}
+                  {formatClientVenueDateTime(data.overview.retention.lastRun.ranAtIso, tz)}
+                </>
+              )}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={runningRetention}
+            onClick={() => void handleRunRetentionNow()}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#001F49] px-3.5 text-xs font-bold text-white hover:bg-[#001533] disabled:opacity-60"
+          >
+            {runningRetention && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+            <span>Run retention now</span>
+          </button>
+          <Link
+            href="/admin/settings"
+            className="inline-flex min-h-[40px] items-center rounded-xl border border-[#DCE3EC] bg-white px-3.5 text-xs font-bold text-[#001F49] hover:bg-slate-50"
+          >
+            Configure policy
+          </Link>
+        </div>
+      </section>
 
       {/* Email Notification Outbox */}
       <section className="rounded-2xl border border-[#DCE3EC] bg-white p-5 shadow-sm">

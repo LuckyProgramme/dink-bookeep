@@ -364,8 +364,15 @@ test.describe("DinkVision E2E & T11 UI/Accessibility Matrix", () => {
       fullPage: true,
     });
 
-    // 8. Admin Settings Payment Instructions & QR Verification
+    // 8. Admin Settings Customer Data Retention, Payment Instructions & QR Verification
     await page.goto("/admin/settings", { waitUntil: "networkidle" });
+    await expect(page.getByLabel(/Customer-data retention period/i)).toHaveValue("30");
+    const retentionSection = page.getByRole("region", { name: "Customer Data Retention Job" });
+    await expect(retentionSection).toBeVisible();
+    await expect(retentionSection.getByText(/Active policy: 30 days/i)).toBeVisible();
+    await retentionSection.getByRole("button", { name: "Preview eligible records" }).click();
+    await expect(retentionSection.getByText(/Dry-run preview:/i)).toBeVisible();
+
     await expect(page.getByLabel(/Payment instructions/i)).toBeVisible();
     const settingsQrImg = page.locator('img[alt="Venue payment QR code preview"]');
     await expect(settingsQrImg).toBeVisible();
@@ -378,5 +385,9 @@ test.describe("DinkVision E2E & T11 UI/Accessibility Matrix", () => {
       .toBe(true);
     await assertNoHorizontalOverflow(page, "Admin Settings 1440px");
     await assertNoSeriousA11yViolations(page, "Admin Settings 1440px");
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, "11-admin-settings-retention-qr.png"),
+      fullPage: true,
+    });
   });
 });
