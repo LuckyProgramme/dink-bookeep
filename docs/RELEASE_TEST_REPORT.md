@@ -1,7 +1,7 @@
 # DinkVision Court Booking — Release Test Report
 
-- **Tested Application Commit:** `ef5afb336aef7faa579a0c47a172044c83c850c9` (`ef5afb3`)
-- **Report Date:** 2026-11-24 (`Asia/Manila`)
+- **Tested Application Commit:** `ae39ef56931a3132e3981a552481342b889015c9` (`ae39ef5`)
+- **Report Date:** 2026-11-27 (`Asia/Manila`)
 - **Environment:**
   - OS: Windows (`win32-x64`)
   - Node.js: `v24.19.0` • npm: `11.17.0`
@@ -10,10 +10,10 @@
   - Email Capture: Mailpit `axllent/mailpit:v1.22.3` (`localhost:1025` SMTP / `localhost:8025` Web & HTTP API)
   - Next.js: `16.4.6` • TypeScript: `6.0.3` • Vitest: `5.1.1` • Playwright: `1.65.1` (`Chromium 159.0.8154.6`) • `@axe-core/playwright`: `4.14.0`
 - **Known Architectural Deviations / Assumptions:**
-  - Local PostgreSQL runs in Docker Compose (`dinkvision_dev`, `dinkvision_test`, `dinkvision_load`, `dinkvision_restore_test`) using Supabase-compatible pure SQL migrations (`supabase/migrations/0001_initial_schema.sql` through `0003_payment_receipts_schema.sql`) and custom PostgreSQL-backed admin sessions (`admin_users` / `admin_sessions`) rather than cloud Supabase GoTrue.
+  - Local PostgreSQL runs in Docker Compose (`dinkvision_dev`, `dinkvision_test`, `dinkvision_load`, `dinkvision_restore_test`) using Supabase-compatible pure SQL migrations (`supabase/migrations/0001_initial_schema.sql` through `0004_customer_data_retention.sql`) and custom PostgreSQL-backed admin sessions (`admin_users` / `admin_sessions`) rather than cloud Supabase GoTrue.
   - Brand SVG wordmarks and court/hero images in `public/brand/` are documented temporary placeholders; the default payment QR image is `public/gcash-reference.jpeg` (customizable via `/admin/settings`).
   - Guest booking requests start as `AWAITING_PAYMENT_PROOF` with a temporary court hold; uploading a validated payment receipt screenshot (PNG/JPEG/WEBP, up to 5 MB) on `/booking/status` transitions the booking to `PENDING` ("Pending approval") and clears `expires_at` (`NULL`) so paid submissions never auto-expire. Admin manual walk-in bookings (`ADMIN_MANUAL`) skip receipts and save directly as `CONFIRMED`.
-  - Private booking links use URL fragment exchange (`/booking/access#<token>` -> `POST /api/public/bookings/session` -> `HttpOnly` cookie -> `/booking/status`) and stream uploaded receipts through private cookie-scoped binary routes (`Cache-Control: no-store, private`, `X-Content-Type-Options: nosniff`).
+  - Customer Data Retention defaults to **30 days** (`venues.retention_days` `NOT NULL DEFAULT 30`), running automatically in `npm run worker` (on startup + hourly), via `npm run retention:run`, or via `/admin/settings` and `/admin/overview` to scrub customer PII, receipts, private tokens, and outbox payloads in place after `ends_at + retention_days`.
 
 ---
 
@@ -23,12 +23,13 @@
 |---|---|---|---|
 | Type checking | `npm run typecheck` (`tsc --noEmit`) | **Passed** | Exit 0; 0 errors |
 | Linting | `npm run lint` (`eslint .`) | **Passed** | Exit 0; 0 errors, 0 warnings |
-| Production build | `npm run build` (`next build --webpack`) | **Passed** | Exit 0; all player, admin, and API routes compiled cleanly |
-| Migrations | `npm run db:migrate`, `db:migrate:test`, `db:migrate:load` | **Passed** | Exit 0; `0002_payment_receipt_enums.sql` and `0003_payment_receipts_schema.sql` applied cleanly |
-| Real-PostgreSQL regression suite (`T01–T10`, `T12`, `T13`) | `npm run test:regression` (`vitest run` against `dinkvision_test`) | **Passed (12/12)** | `7.46s` total (`6778ms` test execution): T01 (`352ms`), T02 (`599ms`), T03 (`350ms`), T04 (`367ms`), T05 (`362ms`), T06 (`380ms`), T07 (`350ms`), T08 (`404ms`), T09 (`310ms`), T10 (`350ms`), T12 (`2368ms`), T13 (`553ms`) |
-| Browser E2E, Mailpit & WCAG 2.2 AA (`T11`) | `E2E_BASE_URL=http://127.0.0.1:3010 npm run test:e2e` (Playwright Chromium `1440px`, `768px`, `360px` + `@axe-core/playwright` against production `next start -p 3010` + `npm run worker` isolated on `dinkvision_test`) | **Passed (1/1 full matrix)** | `13.6s` test (`14.2s` total): 0 horizontal overflow (`<= 1px`), 0 critical/serious axe AA violations across player booking, GCash receipt upload/preview, admin receipt modal, and `/admin/settings` QR preview; verified Mailpit player & admin receipt email delivery, conflict preservation, and offline banner |
-| Encrypted backup & isolated restore rehearsal | `npm run db:backup` + `npm run db:restore` (`dinkvision_dev` -> `dinkvision_restore_test`) | **Passed** | Backup: `308ms` (`542,508 B` plaintext -> `542,544 B` AES-256-GCM). Restore & verification: `1722ms` (`venues=1`, `courts=3`, `bookings=12`, `bookingReceipts=2`, `allocations=10`, `adminUsers=2`, `auditEvents=12`, `ExclusionConstraint=true`, `AuditTrigger=true`, `AdminAuthVerified=true`) |
-| 10-court / 90-day / 10,800-booking load & soak smoke (prior baseline `830098e`, `2026-11-20`) | `npm run test:load -- --duration-sec=30 --clients=50` & `npm run test:soak -- --duration-sec=30` | **Pending re-run on `ef5afb3`** | Executed on prior commit `830098e` (`0` overlap errors, `0%` unexpected errors); `scripts/soak-test.ts` updated for receipt upload on `ef5afb3` and pending fresh smoke/full re-run |
+| Production build | `npm run build` (`next build --webpack`) | **Passed** | Exit 0; all player, admin, and 38 API routes compiled cleanly |
+| Migrations | `npm run db:migrate`, `db:migrate:test`, `db:migrate:load` | **Passed** | Exit 0; `0004_customer_data_retention.sql` applied cleanly across `dev`, `test`, and `load` |
+| Retention CLI dry-run | `npm run retention:run -- --dry-run` (`dinkvision_dev`) | **Passed** | Exit 0 (`98ms`): `retentionDays=30`, `bookingsAnonymized=1`, `receiptsDeleted=1`, `tokensDeleted=1` (zero DB mutations) |
+| Real-PostgreSQL regression suite (`T01–T10`, `T12–T14`) | `npm run test:regression` (`vitest run` against `dinkvision_test`) | **Passed (13/13)** | `13.17s` total (`12298ms` test execution): T01 (`551ms`), T02 (`1028ms`), T03 (`693ms`), T04 (`754ms`), T05 (`677ms`), T06 (`840ms`), T07 (`659ms`), T08 (`656ms`), T09 (`548ms`), T10 (`592ms`), T12 (`3608ms`), T13 (`885ms`), T14 (`731ms`) |
+| Browser E2E, Mailpit & WCAG 2.2 AA (`T11`) | `E2E_BASE_URL=http://127.0.0.1:3010 npm run test:e2e` (Playwright Chromium `1440px`, `768px`, `360px` + `@axe-core/playwright` against production `next start -p 3010` + `npm run worker` isolated on `dinkvision_test`) | **Passed (1/1 full matrix)** | `19.2s` test (`21.1s` total): 0 horizontal overflow (`<= 1px`), 0 critical/serious axe AA violations across player booking, GCash receipt upload/preview, admin receipt modal, Operations Overview retention summary, and `/admin/settings` Customer Data Retention preview & QR controls |
+| Encrypted backup & isolated restore rehearsal | `npm run db:backup` + `npm run db:restore` (`dinkvision_dev` -> `dinkvision_restore_test`) | **Passed** | Backup: `404ms` (`788,898 B` plaintext -> `788,934 B` AES-256-GCM). Restore & verification: `2021ms` (`venues=1`, `courts=3`, `bookings=13`, `bookingReceipts=3`, `retentionRuns=0`, `allocations=10`, `adminUsers=2`, `auditEvents=13`, `ExclusionConstraint=true`, `AuditTrigger=true`, `AdminAuthVerified=true`) |
+| 10-court / 90-day / 10,800-booking load & soak smoke (prior baseline `830098e`, `2026-11-20`) | `npm run test:load -- --duration-sec=30 --clients=50` & `npm run test:soak -- --duration-sec=30` | **Pending re-run on `ae39ef5`** | Executed on prior commit `830098e` (`0` overlap errors, `0%` unexpected errors); pending fresh smoke/full re-run |
 
 ---
 
@@ -40,9 +41,10 @@
 - `docs/screenshots/05-admin-bookings-desktop-1440.png` — Admin calendar & pending queue with receipt thumbnails and awaiting-receipt states (`1440x900`)
 - `docs/screenshots/06-admin-bookings-mobile-360.png` — Admin mobile agenda & queue (`360x800`)
 - `docs/screenshots/07-admin-courts-blocks-conflict.png` — Court deactivation conflict resolution list
-- `docs/screenshots/08-admin-overview-notifications-audit.png` — Operations overview, outbox & append-only audit log
+- `docs/screenshots/08-admin-overview-notifications-audit.png` — Operations overview with 30-day retention status banner, outbox & append-only audit log (`CUSTOMER_DATA_RETENTION_SWEEP`)
 - `docs/screenshots/09-player-awaiting-receipt-status.png` — Private status page `Awaiting payment receipt` showing GCash QR, payment instructions, countdown, and upload form (`1440x900`)
 - `docs/screenshots/10-admin-receipt-review-modal.png` — Admin `BookingDetailModal` showing full receipt preview, metadata, and review actions (`1440x900`)
+- `docs/screenshots/11-admin-settings-retention-qr.png` — Admin Venue Settings showing 30-day Customer Data Retention Job status, dry-run preview, and Payment QR controls (`1440x900`)
 
 ---
 
