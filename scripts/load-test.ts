@@ -74,6 +74,25 @@ async function main() {
     `[load-test] Starting ${clients} concurrent virtual clients for ${durationSec}s against ${baseUrl}`,
   );
   const stopAt = Date.now() + durationSec * 1000;
+  const startedAt = Date.now();
+  let lastProgressAt = startedAt;
+  const progressTimer = setInterval(() => {
+    const now = Date.now();
+    if (now - lastProgressAt >= 55_000) {
+      lastProgressAt = now;
+      console.log(
+        JSON.stringify({
+          phase: "load-progress",
+          elapsedSec: Math.round((now - startedAt) / 1000),
+          durationSec,
+          totalRequests,
+          createdBookings,
+          expected409Conflicts: expected409,
+          unexpected5xx,
+        }),
+      );
+    }
+  }, 60_000);
 
   const runWorker = async (workerId: number) => {
     const clientIp = `10.10.${Math.floor(workerId / 250)}.${(workerId % 250) + 1}`;
@@ -157,6 +176,7 @@ async function main() {
   };
 
   await Promise.all(Array.from({ length: clients }, (_, i) => runWorker(i + 1)));
+  clearInterval(progressTimer);
 
   // Verify database correctness invariant: zero overlapping active allocations
   const overlapRes = await pool.query<{ overlaps: string }>(`

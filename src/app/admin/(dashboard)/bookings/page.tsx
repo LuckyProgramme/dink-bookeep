@@ -15,6 +15,7 @@ export default async function AdminBookingsPage() {
     date: todayLocal,
     view: "day",
     nowOverride: now,
+    venueOverride: venue,
   });
 
   return <BookingsWorkspace initialData={initialData} todayLocal={todayLocal} />;

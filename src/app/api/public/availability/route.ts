@@ -30,6 +30,7 @@ export async function GET(req: NextRequest) {
       date,
       durationMinutes,
       courtId,
+      venueOverride: venue,
     });
     return jsonNoStore(data);
   } catch (err) {

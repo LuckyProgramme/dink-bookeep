@@ -90,95 +90,133 @@ export async function getPrimaryVenue(db: DbQueryable): Promise<VenuePolicy> {
   };
 }
 
+export async function resolveCourtsEffectiveHoursForDate(
+  db: DbQueryable,
+  venue: VenuePolicy,
+  courtIds: string[],
+  localDate: string,
+): Promise<Map<string, EffectiveOperatingHours>> {
+  const uniqueCourtIds = Array.from(new Set(courtIds.filter(Boolean)));
+  const result = new Map<string, EffectiveOperatingHours>();
+  if (uniqueCourtIds.length === 0) {
+    return result;
+  }
+
+  const { dayOfWeek } = localDateToUtcRange(localDate, venue.timezone);
+
+  const [closureRes, weeklyRes] = await Promise.all([
+    db.query<{
+      court_id: string | null;
+      is_closed: boolean;
+      open_time: string | null;
+      close_time: string | null;
+      reason: string;
+    }>(
+      `SELECT court_id, is_closed, open_time::text, close_time::text, reason
+       FROM special_closures
+       WHERE venue_id = $1
+         AND closure_date = $2::date
+         AND (court_id = ANY($3::uuid[]) OR court_id IS NULL)`,
+      [venue.id, localDate, uniqueCourtIds],
+    ),
+    db.query<{
+      court_id: string;
+      is_open: boolean;
+      open_time: string;
+      close_time: string;
+    }>(
+      `SELECT court_id, is_open, open_time::text, close_time::text
+       FROM court_weekly_hours
+       WHERE court_id = ANY($1::uuid[]) AND day_of_week = $2`,
+      [uniqueCourtIds, dayOfWeek],
+    ),
+  ]);
+
+  let venueClosure: (typeof closureRes.rows)[number] | undefined;
+  const courtClosureMap = new Map<string, (typeof closureRes.rows)[number]>();
+  for (const row of closureRes.rows) {
+    if (row.court_id === null) {
+      venueClosure = row;
+    } else {
+      courtClosureMap.set(row.court_id, row);
+    }
+  }
+
+  const weeklyMap = new Map<string, (typeof weeklyRes.rows)[number]>();
+  for (const row of weeklyRes.rows) {
+    weeklyMap.set(row.court_id, row);
+  }
+
+  const dummy = localDateAndTimeToUtc(localDate, "00:00", venue.timezone);
+
+  for (const courtId of uniqueCourtIds) {
+    const closure = courtClosureMap.get(courtId) ?? venueClosure;
+    if (closure) {
+      if (closure.is_closed) {
+        result.set(courtId, {
+          isOpen: false,
+          openTimeHm: "00:00",
+          closeTimeHm: "00:00",
+          openUtc: dummy,
+          closeUtc: dummy,
+          closureReason: closure.reason,
+          hoursLabel: `Closed (${closure.reason})`,
+        });
+        continue;
+      }
+
+      const openHm = closure.open_time!.slice(0, 5);
+      const closeHm = closure.close_time!.slice(0, 5);
+      result.set(courtId, {
+        isOpen: true,
+        openTimeHm: openHm,
+        closeTimeHm: closeHm,
+        openUtc: localDateAndTimeToUtc(localDate, openHm, venue.timezone),
+        closeUtc: localDateAndTimeToUtc(localDate, closeHm, venue.timezone),
+        closureReason: closure.reason,
+        hoursLabel: `${formatMinutesTo12h(parseTimeToMinutes(openHm))} – ${formatMinutesTo12h(parseTimeToMinutes(closeHm))} (${closure.reason})`,
+      });
+      continue;
+    }
+
+    const weekly = weeklyMap.get(courtId);
+    if (!weekly || !weekly.is_open) {
+      result.set(courtId, {
+        isOpen: false,
+        openTimeHm: "00:00",
+        closeTimeHm: "00:00",
+        openUtc: dummy,
+        closeUtc: dummy,
+        closureReason: "Closed by weekly schedule",
+        hoursLabel: "Closed",
+      });
+      continue;
+    }
+
+    const openHm = weekly.open_time.slice(0, 5);
+    const closeHm = weekly.close_time.slice(0, 5);
+    result.set(courtId, {
+      isOpen: true,
+      openTimeHm: openHm,
+      closeTimeHm: closeHm,
+      openUtc: localDateAndTimeToUtc(localDate, openHm, venue.timezone),
+      closeUtc: localDateAndTimeToUtc(localDate, closeHm, venue.timezone),
+      closureReason: null,
+      hoursLabel: `${formatMinutesTo12h(parseTimeToMinutes(openHm))} – ${formatMinutesTo12h(parseTimeToMinutes(closeHm))}`,
+    });
+  }
+
+  return result;
+}
+
 export async function resolveCourtEffectiveHoursForDate(
   db: DbQueryable,
   venue: VenuePolicy,
   courtId: string,
   localDate: string,
 ): Promise<EffectiveOperatingHours> {
-  const { dayOfWeek } = localDateToUtcRange(localDate, venue.timezone);
-
-  const closureRes = await db.query<{
-    court_id: string | null;
-    is_closed: boolean;
-    open_time: string | null;
-    close_time: string | null;
-    reason: string;
-  }>(
-    `SELECT court_id, is_closed, open_time::text, close_time::text, reason
-     FROM special_closures
-     WHERE venue_id = $1
-       AND closure_date = $2::date
-       AND (court_id = $3 OR court_id IS NULL)
-     ORDER BY CASE WHEN court_id IS NOT NULL THEN 0 ELSE 1 END
-     LIMIT 1`,
-    [venue.id, localDate, courtId],
-  );
-
-  const closure = closureRes.rows[0];
-  if (closure) {
-    if (closure.is_closed) {
-      const dummy = localDateAndTimeToUtc(localDate, "00:00", venue.timezone);
-      return {
-        isOpen: false,
-        openTimeHm: "00:00",
-        closeTimeHm: "00:00",
-        openUtc: dummy,
-        closeUtc: dummy,
-        closureReason: closure.reason,
-        hoursLabel: `Closed (${closure.reason})`,
-      };
-    }
-
-    const openHm = closure.open_time!.slice(0, 5);
-    const closeHm = closure.close_time!.slice(0, 5);
-    return {
-      isOpen: true,
-      openTimeHm: openHm,
-      closeTimeHm: closeHm,
-      openUtc: localDateAndTimeToUtc(localDate, openHm, venue.timezone),
-      closeUtc: localDateAndTimeToUtc(localDate, closeHm, venue.timezone),
-      closureReason: closure.reason,
-      hoursLabel: `${formatMinutesTo12h(parseTimeToMinutes(openHm))} – ${formatMinutesTo12h(parseTimeToMinutes(closeHm))} (${closure.reason})`,
-    };
-  }
-
-  const weeklyRes = await db.query<{
-    is_open: boolean;
-    open_time: string;
-    close_time: string;
-  }>(
-    `SELECT is_open, open_time::text, close_time::text
-     FROM court_weekly_hours
-     WHERE court_id = $1 AND day_of_week = $2`,
-    [courtId, dayOfWeek],
-  );
-
-  const weekly = weeklyRes.rows[0];
-  if (!weekly || !weekly.is_open) {
-    const dummy = localDateAndTimeToUtc(localDate, "00:00", venue.timezone);
-    return {
-      isOpen: false,
-      openTimeHm: "00:00",
-      closeTimeHm: "00:00",
-      openUtc: dummy,
-      closeUtc: dummy,
-      closureReason: "Closed by weekly schedule",
-      hoursLabel: "Closed",
-    };
-  }
-
-  const openHm = weekly.open_time.slice(0, 5);
-  const closeHm = weekly.close_time.slice(0, 5);
-  return {
-    isOpen: true,
-    openTimeHm: openHm,
-    closeTimeHm: closeHm,
-    openUtc: localDateAndTimeToUtc(localDate, openHm, venue.timezone),
-    closeUtc: localDateAndTimeToUtc(localDate, closeHm, venue.timezone),
-    closureReason: null,
-    hoursLabel: `${formatMinutesTo12h(parseTimeToMinutes(openHm))} – ${formatMinutesTo12h(parseTimeToMinutes(closeHm))}`,
-  };
+  const hoursMap = await resolveCourtsEffectiveHoursForDate(db, venue, [courtId], localDate);
+  return hoursMap.get(courtId)!;
 }
 
 export async function validateBookingIntervalAgainstPolicy(

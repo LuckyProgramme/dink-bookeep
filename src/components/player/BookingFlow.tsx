@@ -63,8 +63,17 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
   // Per-submission-intent idempotency key: preserved on network timeout retries,
   // reset only when user changes slot or contact input.
   const idempotencyKeyRef = useRef<string>(generateUuid());
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const lastFetchedAtRef = useRef<number>(0);
   const rotateIdempotencyKey = useCallback(() => {
     idempotencyKeyRef.current = generateUuid();
+  }, []);
+
+  useEffect(() => {
+    lastFetchedAtRef.current = Date.now();
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -92,6 +101,10 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
 
   const fetchAvailability = useCallback(
     async (targetDate: string, targetDuration: number) => {
+      fetchAbortRef.current?.abort();
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
+
       setLoadingAvailability(true);
       setLoadError(null);
       try {
@@ -101,12 +114,14 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
         });
         const res = await fetch(`/api/public/availability?${params.toString()}`, {
           cache: "no-store",
+          signal: controller.signal,
         });
         const data = await res.json();
         if (!res.ok) {
           throw new Error(data?.error?.message ?? "Failed to load court availability.");
         }
         const next = data as PublicAvailabilityResponse;
+        lastFetchedAtRef.current = Date.now();
         setAvailability(next);
         setSelectedCourtId((prev) =>
           next.courts.some((c) => c.court.id === prev)
@@ -121,20 +136,26 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
           return match ? prevStart : "";
         });
       } catch (err) {
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+          return;
+        }
         setLoadError(
           err instanceof Error ? err.message : "Could not refresh live availability. Please try again.",
         );
       } finally {
-        setLoadingAvailability(false);
+        if (fetchAbortRef.current === controller) {
+          setLoadingAvailability(false);
+        }
       }
     },
     [selectedCourtId],
   );
 
-  // Refresh availability on window focus (FR01)
+  // Refresh availability on window focus with a 30s cooldown (FR01)
   useEffect(() => {
+    const FOCUS_REFETCH_COOLDOWN_MS = 30_000;
     const onFocus = () => {
-      if (navigator.onLine) {
+      if (navigator.onLine && Date.now() - lastFetchedAtRef.current >= FOCUS_REFETCH_COOLDOWN_MS) {
         void fetchAvailability(selectedDate, durationMinutes);
       }
     };
@@ -493,11 +514,15 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
               </div>
             ) : (
               <>
-                <div
-                  className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4"
-                  role="group"
-                  aria-label="Start time slots"
-                >
+                <div className="relative mt-3">
+                  <div
+                    className={`grid grid-cols-3 gap-2 transition-opacity sm:grid-cols-4 ${
+                      loadingAvailability ? "pointer-events-none opacity-50" : ""
+                    }`}
+                    role="group"
+                    aria-label="Start time slots"
+                    aria-busy={loadingAvailability}
+                  >
                   {selectedCourt.slots.map((slot) => {
                     const isChosen = slot.startIso === selectedStartIso;
                     return (
@@ -524,6 +549,18 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
                       </button>
                     );
                   })}
+                  </div>
+                  {loadingAvailability && (
+                    <div
+                      aria-live="polite"
+                      className="absolute inset-0 flex items-center justify-center rounded-xl bg-white/60 backdrop-blur-[1px]"
+                    >
+                      <span className="inline-flex items-center gap-2 rounded-full border border-[#DCE3EC] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#001F49] shadow-sm">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#00766B]" aria-hidden="true" />
+                        <span>Updating times…</span>
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {!anyAvailableSlotOnSelectedCourt && (

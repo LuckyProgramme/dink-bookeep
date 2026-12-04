@@ -1,4 +1,4 @@
-import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from "pg";
+import { Pool, type PoolClient, type PoolConfig, type QueryResult, type QueryResultRow } from "pg";
 import { getEnv } from "@/lib/config";
 import { isPgErrorCode } from "@/lib/errors";
 
@@ -13,24 +13,81 @@ function getPoolMap(): Map<string, Pool> {
   return globalForPg.__dinkvisionPools;
 }
 
-export function createPool(connectionString: string, max = 25): Pool {
-  return new Pool({
-    connectionString,
+export function buildPgPoolConfig(connectionString: string, maxOverride?: number): PoolConfig {
+  const env = getEnv();
+  let finalUrl = connectionString;
+  let ssl: PoolConfig["ssl"] | undefined;
+
+  try {
+    const parsed = new URL(connectionString);
+    const hostname = parsed.hostname.toLowerCase();
+    const isSupabaseHost =
+      hostname.endsWith(".supabase.co") || hostname.endsWith(".supabase.com");
+    const sslModeParam = parsed.searchParams.get("sslmode")?.toLowerCase() ?? null;
+
+    if (env.pgSsl === "disable" || (env.pgSsl === "auto" && sslModeParam === "disable")) {
+      ssl = undefined;
+      if (parsed.searchParams.has("sslmode")) {
+        parsed.searchParams.delete("sslmode");
+        finalUrl = parsed.toString();
+      }
+    } else if (
+      env.pgSsl === "verify-full" ||
+      (env.pgSsl === "auto" && (sslModeParam === "verify-full" || sslModeParam === "verify-ca"))
+    ) {
+      ssl = { rejectUnauthorized: true };
+      if (parsed.searchParams.has("sslmode")) {
+        parsed.searchParams.delete("sslmode");
+        finalUrl = parsed.toString();
+      }
+    } else if (
+      env.pgSsl === "require" ||
+      isSupabaseHost ||
+      sslModeParam === "require" ||
+      sslModeParam === "prefer" ||
+      sslModeParam === "no-verify"
+    ) {
+      ssl = { rejectUnauthorized: false };
+      if (parsed.searchParams.has("sslmode")) {
+        parsed.searchParams.delete("sslmode");
+        finalUrl = parsed.toString();
+      }
+    }
+  } catch {
+    if (env.pgSsl === "verify-full") {
+      ssl = { rejectUnauthorized: true };
+    } else if (env.pgSsl === "require") {
+      ssl = { rejectUnauthorized: false };
+    }
+  }
+
+  const max = maxOverride ?? env.pgPoolMax;
+  const idleTimeoutMillis = process.env.VERCEL === "1" ? 10_000 : 30_000;
+
+  return {
+    connectionString: finalUrl,
     max,
-    idleTimeoutMillis: 30_000,
+    idleTimeoutMillis,
     connectionTimeoutMillis: 10_000,
     application_name: "dinkvision-booking",
-  });
+    ...(ssl !== undefined ? { ssl } : {}),
+  };
+}
+
+export function createPool(connectionString: string, max?: number): Pool {
+  return new Pool(buildPgPoolConfig(connectionString, max));
 }
 
 export function getPool(connectionString = getEnv().databaseUrl): Pool {
+  const env = getEnv();
+  const key = `${connectionString}|${env.pgSsl}|${env.pgPoolMax}|${process.env.VERCEL ?? ""}`;
   const map = getPoolMap();
-  const existing = map.get(connectionString);
+  const existing = map.get(key);
   if (existing) {
     return existing;
   }
   const pool = createPool(connectionString);
-  map.set(connectionString, pool);
+  map.set(key, pool);
   return pool;
 }
 

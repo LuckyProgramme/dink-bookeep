@@ -7,6 +7,7 @@ import type {
   RetentionRunRecord,
   RetentionStatusSummary,
   RetentionSweepResult,
+  VenuePolicy,
 } from "./types";
 
 export const ANONYMIZED_CUSTOMER_NAME = "Anonymized Customer";
@@ -48,9 +49,10 @@ function mapRetentionRunRow(row: RetentionRunDbRow): RetentionRunRecord {
 export async function getRetentionStatusSummary(
   pool: Pool = getPool(),
   nowOverride?: Date,
+  venueOverride?: VenuePolicy,
 ): Promise<RetentionStatusSummary> {
   const now = getServerNow(nowOverride);
-  const venue = await getPrimaryVenue(pool);
+  const venue = venueOverride ?? (await getPrimaryVenue(pool));
   const cutoff = new Date(now.getTime() - venue.retentionDays * DAY_MS);
 
   const [countsRes, lastRunRes] = await Promise.all([

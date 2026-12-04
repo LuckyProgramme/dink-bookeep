@@ -83,6 +83,7 @@ async function main() {
   let unexpectedErrors = 0;
 
   const rssSamplesMb: number[] = [];
+  let lastHeartbeatLogAt = startMs;
 
   while (Date.now() < stopAt) {
     cycles++;
@@ -159,6 +160,26 @@ async function main() {
     if (cycles % 10 === 0) {
       const rssMb = Math.round((process.memoryUsage().rss / 1024 / 1024) * 10) / 10;
       rssSamplesMb.push(rssMb);
+    }
+
+    if (Date.now() - lastHeartbeatLogAt >= 300_000) {
+      lastHeartbeatLogAt = Date.now();
+      console.log(
+        JSON.stringify({
+          phase: "soak-progress",
+          elapsedSec: Math.round((lastHeartbeatLogAt - startMs) / 1000),
+          durationSec,
+          cycles,
+          reads,
+          creates,
+          confirms,
+          declines,
+          cancels,
+          expiries,
+          unexpectedErrors,
+          rssMb: Math.round((process.memoryUsage().rss / 1024 / 1024) * 10) / 10,
+        }),
+      );
     }
 
     await new Promise((r) => setTimeout(r, 150));

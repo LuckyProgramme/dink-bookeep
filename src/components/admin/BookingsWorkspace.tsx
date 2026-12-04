@@ -1,7 +1,7 @@
 "use client";
 
 import { DateTime } from "luxon";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Calendar as CalendarIcon,
@@ -78,6 +78,13 @@ export function BookingsWorkspace({
   const [queueBusyId, setQueueBusyId] = useState<string | null>(null);
   const [declineTarget, setDeclineTarget] = useState<BookingSummaryAdmin | null>(null);
   const [declineReason, setDeclineReason] = useState("");
+  const fetchAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
+  }, []);
 
   const fetchBookings = useCallback(
     async (opts?: {
@@ -93,6 +100,10 @@ export function BookingsWorkspace({
       const targetCourt = opts?.nextCourt ?? courtFilter;
       const targetSearch = opts?.nextSearch ?? searchInput;
 
+      fetchAbortRef.current?.abort();
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
+
       setLoading(true);
       setError(null);
       try {
@@ -106,12 +117,18 @@ export function BookingsWorkspace({
 
         const next = await adminFetch<AdminBookingsViewData>(
           `/api/admin/bookings?${params.toString()}`,
+          { signal: controller.signal },
         );
         setData(next);
       } catch (err) {
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+          return;
+        }
         setError(err instanceof Error ? err.message : "Failed to load bookings.");
       } finally {
-        setLoading(false);
+        if (fetchAbortRef.current === controller) {
+          setLoading(false);
+        }
       }
     },
     [date, view, statusFilter, courtFilter, searchInput],
@@ -308,6 +325,15 @@ export function BookingsWorkspace({
           {/* Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
+              {loading && (
+                <span
+                  aria-live="polite"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F7F5] px-2.5 py-1 text-xs font-semibold text-[#00766B]"
+                >
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <span>Updating…</span>
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -458,7 +484,12 @@ export function BookingsWorkspace({
 
           {/* Desktop/Tablet Day Grid */}
           {view === "day" && (
-            <div className="mt-5 hidden overflow-x-auto md:block">
+            <div
+              className={`mt-5 hidden overflow-x-auto transition-opacity md:block ${
+                loading ? "pointer-events-none opacity-60" : ""
+              }`}
+              aria-busy={loading}
+            >
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-[#DCE3EC] bg-[#F8FAFC] text-[#001F49]">

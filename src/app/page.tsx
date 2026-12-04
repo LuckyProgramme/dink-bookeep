@@ -16,6 +16,7 @@ export default async function HomePage() {
     date: todayLocal,
     durationMinutes: venue.minDurationMinutes,
     nowOverride: now,
+    venueOverride: venue,
   });
 
   return (

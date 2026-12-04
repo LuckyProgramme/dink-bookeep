@@ -47,6 +47,7 @@ test.describe("DinkVision E2E & T11 UI/Accessibility Matrix", () => {
     // 1. Desktop 1440px Player Flow
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/", { waitUntil: "networkidle" });
+    await expect(page.getByRole("link", { name: /Admin Login/i })).toHaveCount(0);
 
     // Select tomorrow date pill
     await page.getByRole("group", { name: "Select date" }).getByRole("button", { name: new RegExp(`${tomorrowDayNum}$`) }).first().click();
@@ -108,6 +109,9 @@ test.describe("DinkVision E2E & T11 UI/Accessibility Matrix", () => {
     const reference = refText.match(/DV-\d+/)?.[0] ?? "";
     expect(reference).toMatch(/^DV-\d+$/);
 
+    // Before receipt upload, cancellation request option is visible
+    await expect(page.getByRole("button", { name: "Request cancellation" })).toBeVisible();
+
     // Upload GCash payment receipt screenshot -> transitions to Pending approval
     const sampleReceiptPath = path.resolve(process.cwd(), "public/gcash-reference.jpeg");
     await page.locator("#dv-receipt-file").setInputFiles(sampleReceiptPath);
@@ -121,6 +125,9 @@ test.describe("DinkVision E2E & T11 UI/Accessibility Matrix", () => {
     await expect(page.getByText("Pending approval", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("GCash Ref # 2026-8899-1122")).toBeVisible();
 
+    // Once payment receipt is submitted, Request cancellation is removed completely
+    await expect(page.getByRole("button", { name: "Request cancellation" })).toHaveCount(0);
+
     const desktopReceiptImg = page.locator('img[alt*="Payment receipt screenshot for"]');
     await expect(desktopReceiptImg).toBeVisible();
     await expect
@@ -130,11 +137,15 @@ test.describe("DinkVision E2E & T11 UI/Accessibility Matrix", () => {
         ),
       )
       .toBe(true);
-    await assertNoSeriousA11yViolations(page, "Player Pending Receipt Uploaded Desktop 1440px");
 
-    // Request cancellation from private status page (retains allocation)
-    await page.getByRole("button", { name: "Request cancellation" }).click();
-    await expect(page.getByText(/Cancellation requested — awaits admin action/i)).toBeVisible();
+    // Open receipt in pop-up lightbox modal instead of navigating to a new page
+    await page.getByRole("button", { name: /Open full receipt/i }).click();
+    const playerLightbox = page.getByRole("dialog", { name: "Payment receipt viewer" });
+    await expect(playerLightbox).toBeVisible();
+    await playerLightbox.getByRole("button", { name: "Close receipt viewer" }).click();
+    await expect(playerLightbox).toHaveCount(0);
+
+    await assertNoSeriousA11yViolations(page, "Player Pending Receipt Uploaded Desktop 1440px");
 
     // Verify captured emails in Mailpit within 15s (player + admin receipt alert)
     let playerMailFound = false;
@@ -299,8 +310,9 @@ test.describe("DinkVision E2E & T11 UI/Accessibility Matrix", () => {
     const receiptSection = detailModal.getByRole("region", { name: "Payment receipt proof" });
     await expect(receiptSection).toBeVisible();
     await expect(receiptSection.getByText("GCash Ref # 2026-8899-1122")).toBeVisible();
-    await expect(detailModal.getByRole("link", { name: /Open full resolution/i })).toBeVisible();
+    await expect(detailModal.getByRole("button", { name: /Open full resolution/i })).toBeVisible();
     await expect(detailModal.getByRole("button", { name: /Request new receipt/i })).toBeVisible();
+    await expect(detailModal.getByText("Email notifications")).toHaveCount(0);
 
     const modalReceiptImg = detailModal.locator(`img[alt="Payment receipt screenshot for ${reference}"]`);
     await expect(modalReceiptImg).toBeVisible();
@@ -311,6 +323,13 @@ test.describe("DinkVision E2E & T11 UI/Accessibility Matrix", () => {
         ),
       )
       .toBe(true);
+
+    await detailModal.getByRole("button", { name: /Open full resolution/i }).click();
+    const adminLightbox = page.getByRole("dialog", { name: "Payment receipt viewer" });
+    await expect(adminLightbox).toBeVisible();
+    await adminLightbox.getByRole("button", { name: "Close receipt viewer" }).click();
+    await expect(adminLightbox).toHaveCount(0);
+
     await assertNoSeriousA11yViolations(page, "Admin Receipt Review Modal 1440px");
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, "10-admin-receipt-review-modal.png"),

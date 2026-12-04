@@ -28,3 +28,12 @@ backups/*.sha256
 # OS
 .DS_Store
 Thumbs.db
+
+# Ignored project files and directories
+DinkVision_Booking_PRD (1).pdf
+automated testing/
+docs/USER_AND_ADMIN_GUIDE.md
+public/unfinished.md
+tests/e2e/cross-browser.spec.ts
+tests/regression/supabase-vercel-config.test.ts
+user testing/

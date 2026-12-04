@@ -11,6 +11,7 @@ const TEST_DB_URL =
   process.env.TEST_DATABASE_URL ??
   "postgresql://dinkvision:dinkvision_local_dev@localhost:54329/dinkvision_test";
 process.env.DATABASE_URL = TEST_DB_URL;
+process.env.PG_SSL = "auto";
 process.env.APP_BASE_URL = "http://localhost:3000";
 
 import { runMigrations } from "../../scripts/migrate";
@@ -1069,7 +1070,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
     };
 
     // Attempt 1: fail -> RETRYING
-    const r1 = await runOutboxCycle(pool, mockProvider, { retryBaseMs: 1, nowOverride: BASE_NOW });
+    const r1 = await runOutboxCycle(pool, mockProvider, { retryBaseMs: 1 });
     expect(r1.retried).toBe(1);
 
     // Wait 10ms so next_attempt_at passes, Attempt 2: timeout -> FAILED
@@ -1426,6 +1427,8 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
     );
 
     expect(reqA.status).toBe("AWAITING_PAYMENT_PROOF");
+    const beforeReceiptStatus = await getPrivateBookingStatus(pool, reqA.rawToken, BASE_NOW);
+    expect(beforeReceiptStatus.canRequestCancellation).toBe(true);
 
     // 1. Disguised non-image (.png extension, plain text bytes), empty file, and >5 MB file reject cleanly
     await expect(
@@ -1481,6 +1484,10 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
     expect(uploaded1.currentReceipt?.mimeType).toBe("image/webp");
     expect(uploaded1.currentReceipt?.paymentReference).toBe("GCASH-1111");
     expect(uploaded1.receiptHistoryCount).toBe(1);
+    expect(uploaded1.canRequestCancellation).toBe(false);
+    await expect(
+      requestBookingCancellation(pool, reqA.rawToken, "Changed mind after paying", BASE_NOW),
+    ).rejects.toMatchObject({ code: "RECEIPT_ALREADY_SUBMITTED" });
 
     // Verify both RECEIPT_UPLOADED (player) and RECEIPT_UPLOADED_ADMIN (admin email) were queued
     const notifRes = await pool.query<{ event_type: string; recipient_email: string }>(
@@ -1591,6 +1598,58 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
     expect(bounced.status).toBe("AWAITING_PAYMENT_PROOF");
     expect(bounced.expiresAtIso).not.toBeNull();
     expect(bounced.decisionReason).toContain("blurry");
+    const bouncedPrivateStatus = await getPrivateBookingStatus(
+      pool,
+      reqA.rawToken,
+      new Date(BASE_NOW.getTime() + 125_000),
+    );
+    expect(bouncedPrivateStatus.canRequestCancellation).toBe(false);
+    await expect(
+      requestBookingCancellation(
+        pool,
+        reqA.rawToken,
+        "Cancel during re-upload bounce-back",
+        new Date(BASE_NOW.getTime() + 125_000),
+      ),
+    ).rejects.toMatchObject({ code: "RECEIPT_ALREADY_SUBMITTED" });
+
+    // Confirmed booking with an uploaded receipt also keeps cancellation requests disabled
+    const reqPaidConfirmed = await createGuestBookingRequest(
+      pool,
+      {
+        courtId: court1,
+        startsAt: manilaIso("2026-12-13", 16),
+        durationMinutes: 60,
+        customerName: "Paid Confirm Player",
+        customerEmail: "paidconfirm@example.test",
+        customerPhone: "+639171110099",
+      },
+      "t13-idem-key-paid-confirm",
+      BASE_NOW,
+    );
+    await uploadBookingReceipt(
+      pool,
+      reqPaidConfirmed.rawToken,
+      { buffer: TEST_PNG, originalFilename: "paid-confirm.png", paymentReference: "GCASH-PC" },
+      BASE_NOW,
+    );
+    const confirmedPaid = await confirmPendingBooking(
+      pool,
+      fixture.admin,
+      reqPaidConfirmed.bookingId,
+      2,
+      BASE_NOW,
+    );
+    expect(confirmedPaid.status).toBe("CONFIRMED");
+    const confirmedPaidStatus = await getPrivateBookingStatus(
+      pool,
+      reqPaidConfirmed.rawToken,
+      BASE_NOW,
+    );
+    expect(confirmedPaidStatus.canRequestCancellation).toBe(false);
+    await expect(
+      requestBookingCancellation(pool, reqPaidConfirmed.rawToken, "Cancel after confirm", BASE_NOW),
+    ).rejects.toMatchObject({ code: "RECEIPT_ALREADY_SUBMITTED" });
 
     // Expiring past fresh hold releases allocation
     const pastBounceExpiry = new Date(new Date(bounced.expiresAtIso!).getTime() + 5000);
@@ -1672,6 +1731,12 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       "t14-old-completed",
       oct30Now,
     );
+    await requestBookingCancellation(
+      pool,
+      oldCompleted.rawToken,
+      "Secret medical note Alpha",
+      oct30Now,
+    );
     await uploadBookingReceipt(
       pool,
       oldCompleted.rawToken,
@@ -1680,12 +1745,6 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
         originalFilename: "alpha-gcash.png",
         paymentReference: "SECRET-GCASH-REF-ALPHA",
       },
-      oct30Now,
-    );
-    await requestBookingCancellation(
-      pool,
-      oldCompleted.rawToken,
-      "Secret medical note Alpha",
       oct30Now,
     );
     await confirmPendingBooking(pool, fixture.admin, oldCompleted.bookingId, 3, oct30Now);

@@ -1,6 +1,6 @@
 import dotenv from "dotenv";
-import { Pool } from "pg";
 import { hashPassword } from "../src/lib/crypto";
+import { createPool } from "../src/lib/db";
 import { writeAuditEvent } from "../src/lib/audit";
 import { normalizeEmail } from "../src/lib/validation";
 
@@ -47,9 +47,10 @@ async function main() {
   const email = normalizeEmail(emailRaw);
 
   const databaseUrl =
-    process.env.DATABASE_URL ??
+    process.env.DIRECT_URL ||
+    process.env.DATABASE_URL ||
     "postgresql://dinkvision:dinkvision_local_dev@localhost:54329/dinkvision_dev";
-  const pool = new Pool({ connectionString: databaseUrl });
+  const pool = createPool(databaseUrl, 2);
   const client = await pool.connect();
 
   try {

@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { UserCheck } from "lucide-react";
 import { BrandLogo } from "@/components/shared/BrandLogo";
 
 export function PlayerHeader() {
@@ -39,13 +38,6 @@ export function PlayerHeader() {
             }`}
           >
             My Booking
-          </Link>
-          <Link
-            href="/admin/login"
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-white/20 px-3 text-sm font-semibold text-white transition-colors hover:bg-white/10"
-          >
-            <UserCheck className="h-4 w-4 text-[#7FE3D9]" aria-hidden="true" />
-            <span>Admin Login</span>
           </Link>
         </nav>
       </div>

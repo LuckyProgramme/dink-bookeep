@@ -9,8 +9,13 @@ import {
   isSameVenueLocalDate,
   localDateToUtcRange,
 } from "@/lib/time";
-import { getPrimaryVenue, resolveCourtEffectiveHoursForDate } from "./policy";
-import type { AvailabilitySlot, CourtAvailability, PublicAvailabilityResponse } from "./types";
+import { getPrimaryVenue, resolveCourtsEffectiveHoursForDate } from "./policy";
+import type {
+  AvailabilitySlot,
+  CourtAvailability,
+  PublicAvailabilityResponse,
+  VenuePolicy,
+} from "./types";
 
 interface ActiveAllocationRow {
   court_id: string;
@@ -26,10 +31,11 @@ export async function getPublicAvailability(
     durationMinutes: number;
     courtId?: string;
     nowOverride?: Date;
+    venueOverride?: VenuePolicy;
   },
 ): Promise<PublicAvailabilityResponse> {
   const now = getServerNow(opts.nowOverride);
-  const venue = await getPrimaryVenue(pool);
+  const venue = opts.venueOverride ?? (await getPrimaryVenue(pool));
 
   if (
     !Number.isInteger(opts.durationMinutes) ||
@@ -67,31 +73,35 @@ export async function getPublicAvailability(
 
   const courtIds = courtsRes.rows.map((c) => c.id);
 
+  // Fetch active allocations and batched court operating hours in parallel.
   // Immediately exclude expired holds from availability reads even before worker sweeps;
   // receipt-uploaded PENDING bookings (expires_at IS NULL) stay held for admin review.
-  const allocRes =
+  const [allocRes, hoursByCourt] =
     courtIds.length > 0
-      ? await pool.query<ActiveAllocationRow>(
-          `SELECT a.court_id, a.starts_at, a.ends_at, a.kind
-           FROM allocations a
-           LEFT JOIN bookings b ON b.id = a.booking_id
-           WHERE a.court_id = ANY($1::uuid[])
-             AND a.is_active = true
-             AND a.interval_range && tstzrange($2, $3, '[)')
-             AND (
-               a.kind = 'BLOCK'
-               OR (
-                 b.id IS NOT NULL
-                 AND NOT (
-                   b.status IN ('AWAITING_PAYMENT_PROOF', 'PENDING')
-                   AND b.expires_at IS NOT NULL
-                   AND b.expires_at <= $4
+      ? await Promise.all([
+          pool.query<ActiveAllocationRow>(
+            `SELECT a.court_id, a.starts_at, a.ends_at, a.kind
+             FROM allocations a
+             LEFT JOIN bookings b ON b.id = a.booking_id
+             WHERE a.court_id = ANY($1::uuid[])
+               AND a.is_active = true
+               AND a.interval_range && tstzrange($2, $3, '[)')
+               AND (
+                 a.kind = 'BLOCK'
+                 OR (
+                   b.id IS NOT NULL
+                   AND NOT (
+                     b.status IN ('AWAITING_PAYMENT_PROOF', 'PENDING')
+                     AND b.expires_at IS NOT NULL
+                     AND b.expires_at <= $4
+                   )
                  )
-               )
-             )`,
-          [courtIds, dayStartUtc, dayEndUtc, now],
-        )
-      : { rows: [] as ActiveAllocationRow[] };
+               )`,
+            [courtIds, dayStartUtc, dayEndUtc, now],
+          ),
+          resolveCourtsEffectiveHoursForDate(pool, venue, courtIds, opts.date),
+        ])
+      : [{ rows: [] as ActiveAllocationRow[] }, new Map()];
 
   const allocByCourt = new Map<string, ActiveAllocationRow[]>();
   for (const row of allocRes.rows) {
@@ -104,7 +114,7 @@ export async function getPublicAvailability(
   const courts: CourtAvailability[] = [];
 
   for (const court of courtsRes.rows) {
-    const hours = await resolveCourtEffectiveHoursForDate(pool, venue, court.id, opts.date);
+    const hours = hoursByCourt.get(court.id)!;
     const courtAllocs = allocByCourt.get(court.id) ?? [];
     const slots: AvailabilitySlot[] = [];
 

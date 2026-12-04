@@ -3,9 +3,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { DateTime } from "luxon";
 import dotenv from "dotenv";
-import { Pool } from "pg";
 import { PRD_DEFAULTS } from "../src/lib/config";
 import { generateOpaqueToken, hashPassword, sha256Hex } from "../src/lib/crypto";
+import { createPool } from "../src/lib/db";
 import { writeAuditEvent } from "../src/lib/audit";
 
 // Minimal valid 1x1 PNG fallback in case public/gcash-reference.jpeg is absent
@@ -19,9 +19,10 @@ dotenv.config();
 
 async function seed() {
   const databaseUrl =
-    process.env.DATABASE_URL ??
+    process.env.DIRECT_URL ||
+    process.env.DATABASE_URL ||
     "postgresql://dinkvision:dinkvision_local_dev@localhost:54329/dinkvision_dev";
-  const pool = new Pool({ connectionString: databaseUrl });
+  const pool = createPool(databaseUrl, 2);
   const client = await pool.connect();
 
   try {

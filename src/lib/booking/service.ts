@@ -410,7 +410,9 @@ export async function getPrivateBookingStatus(
       Boolean(row.expires_at && now.getTime() < row.expires_at.getTime())) ||
     row.status === "PENDING";
 
+  const hasUploadedReceipt = receiptsRes.rows.length > 0;
   const canRequestCancellation =
+    !hasUploadedReceipt &&
     (row.status === "AWAITING_PAYMENT_PROOF" ||
       row.status === "PENDING" ||
       row.status === "CONFIRMED") &&
@@ -764,6 +766,17 @@ export async function requestBookingCancellation(
       throw new ConflictError(
         "INVALID_BOOKING_STATE",
         `Cannot request cancellation because this booking is ${booking.status.toLowerCase()}.`,
+      );
+    }
+
+    const receiptCountRes = await client.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM booking_receipts WHERE booking_id = $1`,
+      [booking.id],
+    );
+    if (Number(receiptCountRes.rows[0]?.count ?? "0") > 0) {
+      throw new ConflictError(
+        "RECEIPT_ALREADY_SUBMITTED",
+        "Cancellation requests are unavailable once a payment receipt has been submitted.",
       );
     }
 

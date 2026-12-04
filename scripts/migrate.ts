@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import dotenv from "dotenv";
-import { Pool } from "pg";
+import { createPool } from "../src/lib/db";
 
 dotenv.config({ path: ".env.local" });
 dotenv.config();
 
 export async function runMigrations(databaseUrl: string): Promise<string[]> {
-  const pool = new Pool({ connectionString: databaseUrl });
+  const pool = createPool(databaseUrl, 2);
   const migrationsDir = path.resolve(process.cwd(), "supabase/migrations");
   const files = fs
     .readdirSync(migrationsDir)
@@ -87,9 +87,10 @@ function resolveTargetUrl(argv: string[]): { label: string; url: string } {
     };
   }
   return {
-    label: "dev",
+    label: process.env.DIRECT_URL ? "direct" : "dev",
     url:
-      process.env.DATABASE_URL ??
+      process.env.DIRECT_URL ||
+      process.env.DATABASE_URL ||
       "postgresql://dinkvision:dinkvision_local_dev@localhost:54329/dinkvision_dev",
   };
 }

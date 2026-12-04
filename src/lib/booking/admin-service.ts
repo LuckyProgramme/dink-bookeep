@@ -18,7 +18,7 @@ import type { AdminSessionContext } from "@/lib/auth/admin";
 import { expireDuePendingBookingsForCourts } from "./expiry";
 import {
   getPrimaryVenue,
-  resolveCourtEffectiveHoursForDate,
+  resolveCourtsEffectiveHoursForDate,
   validateBookingIntervalAgainstPolicy,
 } from "./policy";
 import { getRetentionStatusSummary } from "./retention";
@@ -29,6 +29,7 @@ import type {
   BookingSummaryAdmin,
   NotificationEventType,
   NotificationStatus,
+  VenuePolicy,
 } from "./types";
 
 interface BookingDbRow {
@@ -1160,140 +1161,156 @@ export async function getAdminBookingsView(
     search?: string;
     courtId?: string;
     nowOverride?: Date;
+    venueOverride?: VenuePolicy;
   },
 ) {
   const now = getServerNow(opts.nowOverride);
-  const venue = await getPrimaryVenue(pool);
+  const venue = opts.venueOverride ?? (await getPrimaryVenue(pool));
   const { dayStartUtc, dayEndUtc } = localDateToUtcRange(opts.date, venue.timezone);
   const rangeEndUtc = opts.view === "week" ? addDays(dayStartUtc, 7) : dayEndUtc;
   const todayLocal = getVenueLocalDateStr(now, venue.timezone);
+  const trimmedSearch = opts.search?.trim() ?? "";
 
-  const courtsRes = await pool.query<{
-    id: string;
-    name: string;
-    surface_label: string;
-    is_active: boolean;
-    sort_order: number;
-  }>(
-    `SELECT id, name, surface_label, is_active, sort_order
-     FROM courts
-     WHERE venue_id = $1
-     ORDER BY sort_order ASC, name ASC`,
-    [venue.id],
-  );
-
-  const bookingsRes = await pool.query<BookingDbRow>(
-    `${BOOKING_SELECT_WITH_RECEIPT}
-     WHERE b.venue_id = $1
-       AND b.starts_at >= $2
-       AND b.starts_at < $3
-       ${opts.courtId ? "AND b.court_id = $4" : ""}
-     ORDER BY b.starts_at ASC, c.sort_order ASC`,
-    opts.courtId ? [venue.id, dayStartUtc, rangeEndUtc, opts.courtId] : [venue.id, dayStartUtc, rangeEndUtc],
-  );
-
-  let searchMatches: BookingSummaryAdmin[] | null = null;
-  if (opts.search && opts.search.trim().length > 0) {
-    const q = `%${opts.search.trim()}%`;
-    const searchRes = await pool.query<BookingDbRow>(
+  const [
+    courtsRes,
+    bookingsRes,
+    searchRes,
+    blocksRes,
+    pendingQueueRes,
+    awaitingRes,
+    dayKpiRes,
+    occupiedNowRes,
+  ] = await Promise.all([
+    pool.query<{
+      id: string;
+      name: string;
+      surface_label: string;
+      is_active: boolean;
+      sort_order: number;
+    }>(
+      `SELECT id, name, surface_label, is_active, sort_order
+       FROM courts
+       WHERE venue_id = $1
+       ORDER BY sort_order ASC, name ASC`,
+      [venue.id],
+    ),
+    pool.query<BookingDbRow>(
       `${BOOKING_SELECT_WITH_RECEIPT}
        WHERE b.venue_id = $1
+         AND b.starts_at >= $2
+         AND b.starts_at < $3
+         ${opts.courtId ? "AND b.court_id = $4" : ""}
+       ORDER BY b.starts_at ASC, c.sort_order ASC`,
+      opts.courtId
+        ? [venue.id, dayStartUtc, rangeEndUtc, opts.courtId]
+        : [venue.id, dayStartUtc, rangeEndUtc],
+    ),
+    trimmedSearch.length > 0
+      ? pool.query<BookingDbRow>(
+          `${BOOKING_SELECT_WITH_RECEIPT}
+           WHERE b.venue_id = $1
+             AND (
+               b.reference ILIKE $2
+               OR b.customer_name ILIKE $2
+               OR b.customer_email ILIKE $2
+               OR b.customer_phone ILIKE $2
+             )
+           ORDER BY b.starts_at DESC
+           LIMIT 100`,
+          [venue.id, `%${trimmedSearch}%`],
+        )
+      : Promise.resolve(null),
+    pool.query<{
+      id: string;
+      court_id: string;
+      court_name: string;
+      starts_at: Date;
+      ends_at: Date;
+      reason: string;
+    }>(
+      `SELECT cb.id, cb.court_id, c.name AS court_name, cb.starts_at, cb.ends_at, cb.reason
+       FROM court_blocks cb
+       JOIN courts c ON c.id = cb.court_id
+       WHERE c.venue_id = $1
+         AND cb.is_active = true
+         AND cb.starts_at < $3
+         AND cb.ends_at > $2
+       ORDER BY cb.starts_at ASC`,
+      [venue.id, dayStartUtc, rangeEndUtc],
+    ),
+    // Pending approval queue contains only receipt-submitted (or manual pending) requests ready for review
+    pool.query<BookingDbRow>(
+      `${BOOKING_SELECT_WITH_RECEIPT}
+       WHERE b.venue_id = $1
+         AND b.status = 'PENDING'
+         AND (b.expires_at IS NULL OR b.expires_at > $2)
+       ORDER BY b.updated_at ASC, b.starts_at ASC`,
+      [venue.id, now],
+    ),
+    pool.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count
+       FROM bookings
+       WHERE venue_id = $1
+         AND status = 'AWAITING_PAYMENT_PROOF'
+         AND expires_at > $2`,
+      [venue.id, now],
+    ),
+    pool.query<{
+      confirmed_count: string;
+      booked_minutes: string;
+    }>(
+      `SELECT
+         COUNT(*) FILTER (WHERE status = 'CONFIRMED')::text AS confirmed_count,
+         COALESCE(
+           SUM(EXTRACT(EPOCH FROM (ends_at - starts_at)) / 60)
+           FILTER (WHERE status IN ('CONFIRMED', 'COMPLETED')),
+           0
+         )::text AS booked_minutes
+       FROM bookings
+       WHERE venue_id = $1
+         AND starts_at >= $2
+         AND starts_at < $3`,
+      [venue.id, dayStartUtc, dayEndUtc],
+    ),
+    pool.query<{ court_id: string }>(
+      `SELECT DISTINCT a.court_id
+       FROM allocations a
+       LEFT JOIN bookings b ON b.id = a.booking_id
+       WHERE a.is_active = true
+         AND a.starts_at <= $1
+         AND a.ends_at > $1
          AND (
-           b.reference ILIKE $2
-           OR b.customer_name ILIKE $2
-           OR b.customer_email ILIKE $2
-           OR b.customer_phone ILIKE $2
-         )
-       ORDER BY b.starts_at DESC
-       LIMIT 100`,
-      [venue.id, q],
-    );
-    searchMatches = searchRes.rows.map(mapBookingRow);
-  }
+           a.kind = 'BLOCK'
+           OR (
+             b.id IS NOT NULL
+             AND NOT (
+               b.status IN ('AWAITING_PAYMENT_PROOF', 'PENDING')
+               AND b.expires_at IS NOT NULL
+               AND b.expires_at <= $1
+             )
+           )
+         )`,
+      [now],
+    ),
+  ]);
 
-  const blocksRes = await pool.query<{
-    id: string;
-    court_id: string;
-    court_name: string;
-    starts_at: Date;
-    ends_at: Date;
-    reason: string;
-  }>(
-    `SELECT cb.id, cb.court_id, c.name AS court_name, cb.starts_at, cb.ends_at, cb.reason
-     FROM court_blocks cb
-     JOIN courts c ON c.id = cb.court_id
-     WHERE c.venue_id = $1
-       AND cb.is_active = true
-       AND cb.starts_at < $3
-       AND cb.ends_at > $2
-     ORDER BY cb.starts_at ASC`,
-    [venue.id, dayStartUtc, rangeEndUtc],
-  );
-
-  // Pending approval queue contains only receipt-submitted (or manual pending) requests ready for review
-  const pendingQueueRes = await pool.query<BookingDbRow>(
-    `${BOOKING_SELECT_WITH_RECEIPT}
-     WHERE b.venue_id = $1
-       AND b.status = 'PENDING'
-       AND (b.expires_at IS NULL OR b.expires_at > $2)
-     ORDER BY b.updated_at ASC, b.starts_at ASC`,
-    [venue.id, now],
-  );
-
-  const awaitingRes = await pool.query<{ count: string }>(
-    `SELECT COUNT(*)::text AS count
-     FROM bookings
-     WHERE venue_id = $1
-       AND status = 'AWAITING_PAYMENT_PROOF'
-       AND expires_at > $2`,
-    [venue.id, now],
-  );
-
-  const dayKpiRes = await pool.query<{
-    confirmed_count: string;
-    booked_minutes: string;
-  }>(
-    `SELECT
-       COUNT(*) FILTER (WHERE status = 'CONFIRMED')::text AS confirmed_count,
-       COALESCE(
-         SUM(EXTRACT(EPOCH FROM (ends_at - starts_at)) / 60)
-         FILTER (WHERE status IN ('CONFIRMED', 'COMPLETED')),
-         0
-       )::text AS booked_minutes
-     FROM bookings
-     WHERE venue_id = $1
-       AND starts_at >= $2
-       AND starts_at < $3`,
-    [venue.id, dayStartUtc, dayEndUtc],
-  );
+  const searchMatches: BookingSummaryAdmin[] | null = searchRes
+    ? searchRes.rows.map(mapBookingRow)
+    : null;
 
   const activeCourts = courtsRes.rows.filter((c) => c.is_active);
-  const occupiedNowRes = await pool.query<{ court_id: string }>(
-    `SELECT DISTINCT a.court_id
-     FROM allocations a
-     LEFT JOIN bookings b ON b.id = a.booking_id
-     WHERE a.is_active = true
-       AND a.starts_at <= $1
-       AND a.ends_at > $1
-       AND (
-         a.kind = 'BLOCK'
-         OR (
-           b.id IS NOT NULL
-           AND NOT (
-             b.status IN ('AWAITING_PAYMENT_PROOF', 'PENDING')
-             AND b.expires_at IS NOT NULL
-             AND b.expires_at <= $1
-           )
-         )
-       )`,
-    [now],
-  );
   const occupiedNowSet = new Set(occupiedNowRes.rows.map((r) => r.court_id));
+  const hoursByCourt = await resolveCourtsEffectiveHoursForDate(
+    pool,
+    venue,
+    activeCourts.map((c) => c.id),
+    todayLocal,
+  );
 
   let openCourtsNowCount = 0;
   let courtsAvailableNow = 0;
   for (const c of activeCourts) {
-    const hrs = await resolveCourtEffectiveHoursForDate(pool, venue, c.id, todayLocal);
+    const hrs = hoursByCourt.get(c.id)!;
     const isOpenNow =
       hrs.isOpen &&
       now.getTime() >= hrs.openUtc.getTime() &&
@@ -1492,32 +1509,32 @@ export async function getAdminOverview(pool: Pool = getPool(), nowOverride?: Dat
   const todayLocal = getVenueLocalDateStr(now, venue.timezone);
   const { dayStartUtc, dayEndUtc } = localDateToUtcRange(todayLocal, venue.timezone);
 
-  const summaryRes = await pool.query<{
-    pending_count: string;
-    awaiting_receipt_count: string;
-    confirmed_today: string;
-    cancellation_requests: string;
-    failed_notifications: string;
-    oldest_pending_outbox: Date | null;
-  }>(
-    `SELECT
-       (SELECT COUNT(*) FROM bookings WHERE venue_id = $1 AND status = 'PENDING' AND (expires_at IS NULL OR expires_at > $2))::text AS pending_count,
-       (SELECT COUNT(*) FROM bookings WHERE venue_id = $1 AND status = 'AWAITING_PAYMENT_PROOF' AND expires_at > $2)::text AS awaiting_receipt_count,
-       (SELECT COUNT(*) FROM bookings WHERE venue_id = $1 AND status = 'CONFIRMED' AND starts_at >= $3 AND starts_at < $4)::text AS confirmed_today,
-       (SELECT COUNT(*) FROM bookings WHERE venue_id = $1 AND status IN ('AWAITING_PAYMENT_PROOF', 'PENDING', 'CONFIRMED') AND cancellation_requested_at IS NOT NULL)::text AS cancellation_requests,
-       (SELECT COUNT(*) FROM notification_outbox WHERE status = 'FAILED')::text AS failed_notifications,
-       (SELECT MIN(created_at) FROM notification_outbox WHERE status IN ('PENDING', 'RETRYING')) AS oldest_pending_outbox`,
-    [venue.id, now, dayStartUtc, dayEndUtc],
-  );
-
-  const workerRes = await pool.query<{
-    worker_name: string;
-    last_beat_at: Date;
-    status: string;
-    details: Record<string, unknown>;
-  }>(`SELECT worker_name, last_beat_at, status, details FROM worker_heartbeats ORDER BY worker_name ASC`);
-
-  const retention = await getRetentionStatusSummary(pool, now);
+  const [summaryRes, workerRes, retention] = await Promise.all([
+    pool.query<{
+      pending_count: string;
+      awaiting_receipt_count: string;
+      confirmed_today: string;
+      cancellation_requests: string;
+      failed_notifications: string;
+      oldest_pending_outbox: Date | null;
+    }>(
+      `SELECT
+         (SELECT COUNT(*) FROM bookings WHERE venue_id = $1 AND status = 'PENDING' AND (expires_at IS NULL OR expires_at > $2))::text AS pending_count,
+         (SELECT COUNT(*) FROM bookings WHERE venue_id = $1 AND status = 'AWAITING_PAYMENT_PROOF' AND expires_at > $2)::text AS awaiting_receipt_count,
+         (SELECT COUNT(*) FROM bookings WHERE venue_id = $1 AND status = 'CONFIRMED' AND starts_at >= $3 AND starts_at < $4)::text AS confirmed_today,
+         (SELECT COUNT(*) FROM bookings WHERE venue_id = $1 AND status IN ('AWAITING_PAYMENT_PROOF', 'PENDING', 'CONFIRMED') AND cancellation_requested_at IS NOT NULL)::text AS cancellation_requests,
+         (SELECT COUNT(*) FROM notification_outbox WHERE status = 'FAILED')::text AS failed_notifications,
+         (SELECT MIN(created_at) FROM notification_outbox WHERE status IN ('PENDING', 'RETRYING')) AS oldest_pending_outbox`,
+      [venue.id, now, dayStartUtc, dayEndUtc],
+    ),
+    pool.query<{
+      worker_name: string;
+      last_beat_at: Date;
+      status: string;
+      details: Record<string, unknown>;
+    }>(`SELECT worker_name, last_beat_at, status, details FROM worker_heartbeats ORDER BY worker_name ASC`),
+    getRetentionStatusSummary(pool, now, venue),
+  ]);
 
   const row = summaryRes.rows[0]!;
   const oldestPendingAgeSeconds = row.oldest_pending_outbox

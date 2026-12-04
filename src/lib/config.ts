@@ -19,12 +19,34 @@ export function getEnv() {
   const databaseUrl =
     process.env.DATABASE_URL ??
     "postgresql://dinkvision:dinkvision_local_dev@localhost:54329/dinkvision_dev";
+  const directUrl = process.env.DIRECT_URL || databaseUrl;
 
-  const appBaseUrl = (process.env.APP_BASE_URL ?? "http://localhost:3000").replace(/\/+$/, "");
+  const rawBaseUrl =
+    process.env.APP_BASE_URL ||
+    (process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : process.env.VERCEL_URL
+        ? `https://${process.env.VERCEL_URL}`
+        : "http://localhost:3000");
+  const appBaseUrl = rawBaseUrl.replace(/\/+$/, "");
+
+  const parsedPoolMax = process.env.PG_POOL_MAX ? Number(process.env.PG_POOL_MAX) : NaN;
+  const pgPoolMax = Number.isFinite(parsedPoolMax)
+    ? Math.min(100, Math.max(1, Math.floor(parsedPoolMax)))
+    : process.env.VERCEL === "1"
+      ? 5
+      : 25;
+
+  const pgSsl = (process.env.PG_SSL ?? "auto").trim().toLowerCase();
+  const cronSecret = (process.env.CRON_SECRET ?? "").trim();
 
   return {
     nodeEnv: process.env.NODE_ENV ?? "development",
     databaseUrl,
+    directUrl,
+    pgPoolMax,
+    pgSsl,
+    cronSecret,
     testDatabaseUrl:
       process.env.TEST_DATABASE_URL ??
       "postgresql://dinkvision:dinkvision_local_dev@localhost:54329/dinkvision_test",
