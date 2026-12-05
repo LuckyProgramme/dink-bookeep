@@ -14,7 +14,6 @@ export default async function HomePage() {
   const todayLocal = getVenueLocalDateStr(now, venue.timezone);
   const initialAvailability = await getPublicAvailability(pool, {
     date: todayLocal,
-    durationMinutes: venue.minDurationMinutes,
     nowOverride: now,
     venueOverride: venue,
   });

@@ -51,11 +51,11 @@ test.describe("DinkVision E2E & T11 UI/Accessibility Matrix", () => {
 
     // Select tomorrow date pill
     await page.getByRole("group", { name: "Select date" }).getByRole("button", { name: new RegExp(`${tomorrowDayNum}$`) }).first().click();
-    await expect(page.getByRole("group", { name: "Start time slots" })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Available time slots" })).toBeVisible();
 
-    // Select Court 01 and first available start time
+    // Select Court 01 and first available time slot
     await page.getByRole("button", { name: /Court 01/i }).click();
-    await page.getByRole("group", { name: "Start time slots" }).locator("button:not([disabled])").first().click();
+    await page.getByRole("group", { name: "Available time slots" }).locator("button:not([disabled])").first().click();
 
     await assertNoHorizontalOverflow(page, "Player Desktop 1440px");
     await assertNoSeriousA11yViolations(page, "Player Desktop 1440px");
@@ -193,7 +193,7 @@ test.describe("DinkVision E2E & T11 UI/Accessibility Matrix", () => {
     await page.goto("/", { waitUntil: "networkidle" });
     await page.getByRole("group", { name: "Select date" }).getByRole("button", { name: new RegExp(`${tomorrowDayNum}$`) }).first().click();
     await page.getByRole("button", { name: /Court 01/i }).click();
-    await page.getByRole("group", { name: "Start time slots" }).locator("button:not([disabled])").first().click();
+    await page.getByRole("group", { name: "Available time slots" }).locator("button:not([disabled])").first().click();
 
     await assertNoHorizontalOverflow(page, "Player Mobile 360px");
     await assertNoSeriousA11yViolations(page, "Player Mobile 360px");

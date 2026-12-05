@@ -19,9 +19,10 @@ import { expireDuePendingBookingsForCourts } from "./expiry";
 import {
   getPrimaryVenue,
   resolveCourtsEffectiveHoursForDate,
-  validateBookingIntervalAgainstPolicy,
+  validateBookingSlotsAgainstPolicy,
 } from "./policy";
 import { getRetentionStatusSummary } from "./retention";
+import { SLOT_DURATION_MINUTES, mergeSlotStartsIntoRanges } from "./slots";
 import type {
   BookingReceiptSummary,
   BookingSource,
@@ -45,6 +46,7 @@ interface BookingDbRow {
   customer_phone: string;
   starts_at: Date;
   ends_at: Date;
+  slot_starts: Date[];
   status: BookingStatus;
   source: BookingSource;
   expires_at: Date | null;
@@ -66,6 +68,12 @@ interface BookingDbRow {
 }
 
 function mapBookingRow(r: BookingDbRow): BookingSummaryAdmin {
+  const slotStartsIso =
+    r.slot_starts && r.slot_starts.length > 0
+      ? r.slot_starts.map((d) => d.toISOString()).sort()
+      : [r.starts_at.toISOString()];
+  const ranges = mergeSlotStartsIntoRanges(slotStartsIso);
+
   return {
     id: r.id,
     reference: r.reference,
@@ -76,6 +84,9 @@ function mapBookingRow(r: BookingDbRow): BookingSummaryAdmin {
     customerPhone: r.customer_phone,
     startsAtIso: r.starts_at.toISOString(),
     endsAtIso: r.ends_at.toISOString(),
+    slotStartsIso,
+    ranges,
+    totalHours: slotStartsIso.length,
     status: r.status,
     source: r.source,
     expiresAtIso: r.expires_at ? r.expires_at.toISOString() : null,
@@ -105,11 +116,25 @@ function mapBookingRow(r: BookingDbRow): BookingSummaryAdmin {
   };
 }
 
+function mapBookingRowWithEffectiveStatus(
+  row: BookingDbRow,
+  now: Date,
+): BookingSummaryAdmin {
+  if (
+    (row.status === "AWAITING_PAYMENT_PROOF" || row.status === "PENDING") &&
+    row.expires_at &&
+    row.expires_at.getTime() <= now.getTime()
+  ) {
+    return { ...mapBookingRow(row), status: "EXPIRED" as BookingStatus };
+  }
+  return mapBookingRow(row);
+}
+
 const BOOKING_SELECT_WITH_RECEIPT = `
   SELECT
     b.id, b.venue_id, b.court_id, c.name AS court_name, v.name AS venue_name, v.timezone,
     b.reference, b.customer_name, b.customer_email, b.customer_phone,
-    b.starts_at, b.ends_at, b.status, b.source, b.expires_at, b.checked_in_at,
+    b.starts_at, b.ends_at, b.slot_starts, b.status, b.source, b.expires_at, b.checked_in_at,
     b.cancellation_requested_at, b.cancellation_request_note, b.decision_reason,
     b.decided_at, b.policy_version, b.row_version, b.created_at, b.anonymized_at,
     cr.id AS receipt_id, cr.original_filename AS receipt_filename,
@@ -158,8 +183,7 @@ export async function createManualBooking(
   admin: AdminSessionContext,
   input: {
     courtId: string;
-    startsAt: string;
-    durationMinutes: number;
+    slots: string[];
     customerName: string;
     customerEmail: string;
     customerPhone: string;
@@ -167,9 +191,8 @@ export async function createManualBooking(
   nowOverride?: Date,
 ): Promise<{ booking: BookingSummaryAdmin; privateStatusUrl: string }> {
   const now = getServerNow(nowOverride);
-  const startsAt = new Date(input.startsAt);
-  if (Number.isNaN(startsAt.getTime())) {
-    throw new ValidationError("Invalid start timestamp.");
+  if (!Array.isArray(input.slots) || input.slots.length === 0) {
+    throw new ValidationError("Select at least one time slot.");
   }
 
   const normalizedName = normalizeFullName(input.customerName);
@@ -185,12 +208,16 @@ export async function createManualBooking(
     await expireDuePendingBookingsForCourts(client, [input.courtId], now);
 
     const venue = await getPrimaryVenue(client);
-    const endsAt = addMinutes(startsAt, input.durationMinutes);
-    const { courtName } = await validateBookingIntervalAgainstPolicy(client, {
+    const {
+      courtName,
+      slotStartsUtc,
+      slotLocals,
+      firstSlotStart,
+      lastSlotEnd,
+    } = await validateBookingSlotsAgainstPolicy(client, {
       venue,
       courtId: input.courtId,
-      startsAt,
-      endsAt,
+      rawSlots: input.slots,
       now,
       mode: "ADMIN_MANUAL",
     });
@@ -203,8 +230,8 @@ export async function createManualBooking(
     const inserted = await client.query<{ id: string }>(
       `INSERT INTO bookings (
          venue_id, court_id, reference, customer_name, customer_email, customer_phone,
-         starts_at, ends_at, status, source, expires_at, decided_by_admin_id, decided_at, policy_version
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'CONFIRMED', 'ADMIN_MANUAL', NULL, $9, $10, $11)
+         starts_at, ends_at, slot_starts, status, source, expires_at, decided_by_admin_id, decided_at, policy_version
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'CONFIRMED', 'ADMIN_MANUAL', NULL, $10, $11, $12)
        RETURNING id`,
       [
         venue.id,
@@ -213,8 +240,9 @@ export async function createManualBooking(
         normalizedName,
         normalizedEmail,
         normalizedPhone,
-        startsAt,
-        endsAt,
+        firstSlotStart,
+        lastSlotEnd,
+        slotStartsUtc,
         admin.adminUserId,
         now,
         venue.policyVersion,
@@ -223,16 +251,19 @@ export async function createManualBooking(
     const bookingId = inserted.rows[0]!.id;
 
     try {
-      await client.query(
-        `INSERT INTO allocations (court_id, starts_at, ends_at, kind, booking_id, is_active)
-         VALUES ($1, $2, $3, 'BOOKING', $4, true)`,
-        [input.courtId, startsAt, endsAt, bookingId],
-      );
+      for (const slotStart of slotStartsUtc) {
+        const slotEnd = addMinutes(slotStart, SLOT_DURATION_MINUTES);
+        await client.query(
+          `INSERT INTO allocations (court_id, starts_at, ends_at, kind, booking_id, is_active)
+           VALUES ($1, $2, $3, 'BOOKING', $4, true)`,
+          [input.courtId, slotStart, slotEnd, bookingId],
+        );
+      }
     } catch (err) {
       if (isExclusionViolation(err)) {
         throw new ConflictError(
           "SLOT_UNAVAILABLE",
-          "Selected court time overlaps an existing booking or blocked period.",
+          "One or more selected court time slots overlap an existing booking or blocked period.",
         );
       }
       throw err;
@@ -242,10 +273,11 @@ export async function createManualBooking(
     await client.query(
       `INSERT INTO booking_private_tokens (booking_id, token_hash, expires_at)
        VALUES ($1, $2, $3)`,
-      [bookingId, sha256Hex(rawToken), addDays(endsAt, PRD_DEFAULTS.privateTokenRetentionDaysAfterEnd)],
+      [bookingId, sha256Hex(rawToken), addDays(lastSlotEnd, PRD_DEFAULTS.privateTokenRetentionDaysAfterEnd)],
     );
 
     const privateStatusUrl = `${getEnv().appBaseUrl}/booking/access#${rawToken}`;
+    const slotStartsIso = slotStartsUtc.map((d) => d.toISOString());
 
     await writeAuditEvent(client, {
       actorType: "ADMIN",
@@ -258,8 +290,10 @@ export async function createManualBooking(
       newValue: {
         reference,
         courtId: input.courtId,
-        startsAt: startsAt.toISOString(),
-        endsAt: endsAt.toISOString(),
+        startsAt: firstSlotStart.toISOString(),
+        endsAt: lastSlotEnd.toISOString(),
+        slots: slotLocals,
+        totalHours: slotStartsUtc.length,
         status: "CONFIRMED",
       },
     });
@@ -269,8 +303,9 @@ export async function createManualBooking(
       courtName,
       venueName: venue.name,
       timezone: venue.timezone,
-      startsAtIso: startsAt.toISOString(),
-      endsAtIso: endsAt.toISOString(),
+      startsAtIso: firstSlotStart.toISOString(),
+      endsAtIso: lastSlotEnd.toISOString(),
+      slotStartsIso,
       customerName: normalizedName,
     };
 
@@ -378,6 +413,7 @@ export async function confirmPendingBooking(
       timezone: row.timezone,
       startsAtIso: row.starts_at.toISOString(),
       endsAtIso: row.ends_at.toISOString(),
+      slotStartsIso: row.slot_starts.map((d) => d.toISOString()),
       customerName: row.customer_name,
     };
 
@@ -488,6 +524,7 @@ export async function requestReceiptReupload(
       timezone: row.timezone,
       startsAtIso: row.starts_at.toISOString(),
       endsAtIso: row.ends_at.toISOString(),
+      slotStartsIso: row.slot_starts.map((d) => d.toISOString()),
       expiresAtIso: newExpiresAt.toISOString(),
       reason: cleanReason,
       customerName: row.customer_name,
@@ -583,6 +620,7 @@ export async function declinePendingBooking(
       timezone: row.timezone,
       startsAtIso: row.starts_at.toISOString(),
       endsAtIso: row.ends_at.toISOString(),
+      slotStartsIso: row.slot_starts.map((d) => d.toISOString()),
       reason: cleanReason,
       customerName: row.customer_name,
     };
@@ -688,6 +726,7 @@ export async function cancelBooking(
       timezone: row.timezone,
       startsAtIso: row.starts_at.toISOString(),
       endsAtIso: row.ends_at.toISOString(),
+      slotStartsIso: row.slot_starts.map((d) => d.toISOString()),
       reason: cleanReason,
       customerName: row.customer_name,
     };
@@ -719,16 +758,14 @@ export async function rescheduleBooking(
   input: {
     rowVersion: number;
     courtId: string;
-    startsAt: string;
-    durationMinutes: number;
+    slots: string[];
     reason: string;
   },
   nowOverride?: Date,
 ): Promise<BookingSummaryAdmin> {
   const now = getServerNow(nowOverride);
-  const newStartsAt = new Date(input.startsAt);
-  if (Number.isNaN(newStartsAt.getTime())) {
-    throw new ValidationError("Invalid new start timestamp.");
+  if (!Array.isArray(input.slots) || input.slots.length === 0) {
+    throw new ValidationError("Select at least one time slot.");
   }
   const cleanReason = input.reason.trim();
 
@@ -770,14 +807,19 @@ export async function rescheduleBooking(
     }
 
     const venue = await getPrimaryVenue(client);
-    const newEndsAt = addMinutes(newStartsAt, input.durationMinutes);
-    const { courtName: newCourtName } = await validateBookingIntervalAgainstPolicy(client, {
+    const {
+      courtName: newCourtName,
+      slotStartsUtc,
+      slotLocals,
+      firstSlotStart: newStartsAt,
+      lastSlotEnd: newEndsAt,
+    } = await validateBookingSlotsAgainstPolicy(client, {
       venue,
       courtId: input.courtId,
-      startsAt: newStartsAt,
-      endsAt: newEndsAt,
+      rawSlots: input.slots,
       now,
       mode: "ADMIN_RESCHEDULE",
+      excludeBookingId: bookingId,
     });
 
     let newExpiresAt: Date | null = null;
@@ -793,7 +835,7 @@ export async function rescheduleBooking(
       }
     }
 
-    // Release old allocation first inside transaction, then acquire new allocation
+    // Release old allocation first inside transaction, then acquire new allocations
     await client.query(
       `UPDATE allocations
        SET is_active = false,
@@ -808,16 +850,18 @@ export async function rescheduleBooking(
        SET court_id = $2,
            starts_at = $3,
            ends_at = $4,
-           expires_at = $5,
-           decision_reason = $6,
-           row_version = $7,
-           updated_at = $8
+           slot_starts = $5,
+           expires_at = $6,
+           decision_reason = $7,
+           row_version = $8,
+           updated_at = $9
        WHERE id = $1`,
       [
         bookingId,
         input.courtId,
         newStartsAt,
         newEndsAt,
+        slotStartsUtc,
         newExpiresAt,
         cleanReason,
         newVersion,
@@ -826,16 +870,19 @@ export async function rescheduleBooking(
     );
 
     try {
-      await client.query(
-        `INSERT INTO allocations (court_id, starts_at, ends_at, kind, booking_id, is_active)
-         VALUES ($1, $2, $3, 'BOOKING', $4, true)`,
-        [input.courtId, newStartsAt, newEndsAt, bookingId],
-      );
+      for (const slotStart of slotStartsUtc) {
+        const slotEnd = addMinutes(slotStart, SLOT_DURATION_MINUTES);
+        await client.query(
+          `INSERT INTO allocations (court_id, starts_at, ends_at, kind, booking_id, is_active)
+           VALUES ($1, $2, $3, 'BOOKING', $4, true)`,
+          [input.courtId, slotStart, slotEnd, bookingId],
+        );
+      }
     } catch (err) {
       if (isExclusionViolation(err)) {
         throw new ConflictError(
           "SLOT_UNAVAILABLE",
-          "Target court and time interval overlaps an existing reservation or block. Original reservation kept.",
+          "Target court and time slot(s) overlap an existing reservation or block. Original reservation kept.",
         );
       }
       throw err;
@@ -847,6 +894,8 @@ export async function rescheduleBooking(
        WHERE booking_id = $1 AND revoked_at IS NULL`,
       [bookingId, addDays(newEndsAt, PRD_DEFAULTS.privateTokenRetentionDaysAfterEnd)],
     );
+
+    const slotStartsIso = slotStartsUtc.map((d) => d.toISOString());
 
     await writeAuditEvent(client, {
       actorType: "ADMIN",
@@ -862,6 +911,7 @@ export async function rescheduleBooking(
         courtName: afterExpiry.court_name,
         startsAt: afterExpiry.starts_at.toISOString(),
         endsAt: afterExpiry.ends_at.toISOString(),
+        slotStarts: afterExpiry.slot_starts.map((d) => d.toISOString()),
         expiresAt: afterExpiry.expires_at ? afterExpiry.expires_at.toISOString() : null,
       },
       newValue: {
@@ -869,6 +919,8 @@ export async function rescheduleBooking(
         courtName: newCourtName,
         startsAt: newStartsAt.toISOString(),
         endsAt: newEndsAt.toISOString(),
+        slots: slotLocals,
+        totalHours: slotStartsUtc.length,
         expiresAt: newExpiresAt ? newExpiresAt.toISOString() : null,
       },
       metadata: { reference: afterExpiry.reference },
@@ -881,6 +933,7 @@ export async function rescheduleBooking(
       timezone: afterExpiry.timezone,
       startsAtIso: newStartsAt.toISOString(),
       endsAtIso: newEndsAt.toISOString(),
+      slotStartsIso,
       expiresAtIso: newExpiresAt ? newExpiresAt.toISOString() : null,
       reason: cleanReason,
       customerName: afterExpiry.customer_name,
@@ -1214,6 +1267,7 @@ export async function getAdminBookingsView(
                OR b.customer_name ILIKE $2
                OR b.customer_email ILIKE $2
                OR b.customer_phone ILIKE $2
+               OR c.name ILIKE $2
              )
            ORDER BY b.starts_at DESC
            LIMIT 100`,
@@ -1262,7 +1316,7 @@ export async function getAdminBookingsView(
       `SELECT
          COUNT(*) FILTER (WHERE status = 'CONFIRMED')::text AS confirmed_count,
          COALESCE(
-           SUM(EXTRACT(EPOCH FROM (ends_at - starts_at)) / 60)
+           SUM(cardinality(slot_starts) * 60)
            FILTER (WHERE status IN ('CONFIRMED', 'COMPLETED')),
            0
          )::text AS booked_minutes
@@ -1294,9 +1348,17 @@ export async function getAdminBookingsView(
     ),
   ]);
 
-  const searchMatches: BookingSummaryAdmin[] | null = searchRes
-    ? searchRes.rows.map(mapBookingRow)
+  let searchMatches: BookingSummaryAdmin[] | null = searchRes
+    ? searchRes.rows.map((row) => mapBookingRowWithEffectiveStatus(row, now))
     : null;
+  if (searchMatches) {
+    if (opts.courtId) {
+      searchMatches = searchMatches.filter((b) => b.courtId === opts.courtId);
+    }
+    if (opts.status && opts.status !== "ALL") {
+      searchMatches = searchMatches.filter((b) => b.status === opts.status);
+    }
+  }
 
   const activeCourts = courtsRes.rows.filter((c) => c.is_active);
   const occupiedNowSet = new Set(occupiedNowRes.rows.map((r) => r.court_id));
@@ -1323,16 +1385,7 @@ export async function getAdminBookingsView(
     }
   }
 
-  let mappedBookings = bookingsRes.rows.map((row) => {
-    if (
-      (row.status === "AWAITING_PAYMENT_PROOF" || row.status === "PENDING") &&
-      row.expires_at &&
-      row.expires_at.getTime() <= now.getTime()
-    ) {
-      return { ...mapBookingRow(row), status: "EXPIRED" as BookingStatus };
-    }
-    return mapBookingRow(row);
-  });
+  let mappedBookings = bookingsRes.rows.map((row) => mapBookingRowWithEffectiveStatus(row, now));
 
   if (opts.status && opts.status !== "ALL") {
     mappedBookings = mappedBookings.filter((b) => b.status === opts.status);
@@ -1414,14 +1467,18 @@ export async function getAdminBookingDetail(pool: Pool = getPool(), bookingId: s
   const notifRes = await pool.query<{
     id: string;
     event_type: NotificationEventType;
+    recipient_email: string;
+    subject: string;
     status: NotificationStatus;
     attempts: number;
     max_attempts: number;
+    next_attempt_at: Date;
     last_error: string | null;
     sent_at: Date | null;
     created_at: Date;
   }>(
-    `SELECT id, event_type, status, attempts, max_attempts, last_error, sent_at, created_at
+    `SELECT id, event_type, recipient_email, subject, status, attempts, max_attempts,
+            next_attempt_at, last_error, sent_at, created_at
      FROM notification_outbox
      WHERE booking_id = $1
      ORDER BY created_at DESC`,
@@ -1455,9 +1512,12 @@ export async function getAdminBookingDetail(pool: Pool = getPool(), bookingId: s
     notifications: notifRes.rows.map((n) => ({
       id: n.id,
       eventType: n.event_type,
+      recipientEmail: n.recipient_email,
+      subject: n.subject,
       status: n.status,
       attempts: n.attempts,
       maxAttempts: n.max_attempts,
+      nextAttemptAtIso: n.next_attempt_at.toISOString(),
       lastError: n.last_error,
       sentAtIso: n.sent_at ? n.sent_at.toISOString() : null,
       createdAtIso: n.created_at.toISOString(),
@@ -1570,6 +1630,7 @@ export async function listNotifications(
   pool: Pool = getPool(),
   statusFilter?: string,
 ) {
+  const hasFilter = Boolean(statusFilter && statusFilter !== "ALL");
   const res = await pool.query<{
     id: string;
     booking_id: string;
@@ -1585,16 +1646,23 @@ export async function listNotifications(
     last_error: string | null;
     created_at: Date;
   }>(
-    `SELECT
+    `WITH matching_bookings AS (
+       SELECT booking_id, MAX(created_at) AS latest_at
+       FROM notification_outbox
+       ${hasFilter ? "WHERE status = $1" : ""}
+       GROUP BY booking_id
+       ORDER BY latest_at DESC
+       LIMIT 100
+     )
+     SELECT
        n.id, n.booking_id, b.reference, n.event_type, n.recipient_email,
        n.subject, n.status, n.attempts, n.max_attempts, n.next_attempt_at,
        n.sent_at, n.last_error, n.created_at
      FROM notification_outbox n
+     JOIN matching_bookings mb ON mb.booking_id = n.booking_id
      JOIN bookings b ON b.id = n.booking_id
-     ${statusFilter && statusFilter !== "ALL" ? "WHERE n.status = $1" : ""}
-     ORDER BY n.created_at DESC
-     LIMIT 100`,
-    statusFilter && statusFilter !== "ALL" ? [statusFilter] : [],
+     ORDER BY mb.latest_at DESC, n.created_at DESC`,
+    hasFilter ? [statusFilter] : [],
   );
 
   return res.rows.map((n) => ({
@@ -1678,7 +1746,7 @@ export async function retryNotification(
 }
 
 export async function listAuditEvents(pool: Pool = getPool(), limit = 100) {
-  const safeLimit = Math.min(250, Math.max(1, limit));
+  const safeLimit = Math.min(500, Math.max(1, limit));
   const res = await pool.query<{
     id: string;
     occurred_at: Date;

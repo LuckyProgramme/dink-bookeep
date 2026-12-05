@@ -15,7 +15,12 @@ import { type AllowedImageMime, validateImageBuffer } from "@/lib/image-validati
 import { addDays, addMinutes, getServerNow } from "@/lib/time";
 import { normalizeEmail, normalizeFullName, normalizePhone } from "@/lib/validation";
 import { expireDuePendingBookingsForCourts } from "./expiry";
-import { getPrimaryVenue, validateBookingIntervalAgainstPolicy } from "./policy";
+import { getPrimaryVenue, validateBookingSlotsAgainstPolicy } from "./policy";
+import {
+  SLOT_DURATION_MINUTES,
+  mergeSlotStartsIntoRanges,
+  type BookingTimeRange,
+} from "./slots";
 import type {
   BookingReceiptSummary,
   BookingStatus,
@@ -24,8 +29,7 @@ import type {
 
 export interface CreateGuestBookingInput {
   courtId: string;
-  startsAt: string;
-  durationMinutes: number;
+  slots: string[];
   customerName: string;
   customerEmail: string;
   customerPhone: string;
@@ -41,6 +45,9 @@ export interface GuestBookingCreateResult {
   timezone: string;
   startsAtIso: string;
   endsAtIso: string;
+  slotStartsIso: string[];
+  ranges: BookingTimeRange[];
+  totalHours: number;
   expiresAtIso: string;
   privateStatusUrl: string;
   rawToken: string;
@@ -58,20 +65,19 @@ export async function createGuestBookingRequest(
     throw new ValidationError("Valid Idempotency-Key header is required.");
   }
 
-  const now = getServerNow(nowOverride);
-  const startsAt = new Date(input.startsAt);
-  if (Number.isNaN(startsAt.getTime())) {
-    throw new ValidationError("Invalid start timestamp.");
+  if (!Array.isArray(input.slots) || input.slots.length === 0) {
+    throw new ValidationError("Select at least one time slot.");
   }
 
+  const now = getServerNow(nowOverride);
   const normalizedName = normalizeFullName(input.customerName);
   const normalizedEmail = normalizeEmail(input.customerEmail);
   const normalizedPhone = normalizePhone(input.customerPhone);
+  const canonicalSlots = [...input.slots.map((s) => s.trim())].sort();
 
   const canonicalPayload = {
     courtId: input.courtId,
-    startsAt: startsAt.toISOString(),
-    durationMinutes: input.durationMinutes,
+    slots: canonicalSlots,
     customerName: normalizedName,
     customerEmail: normalizedEmail,
     customerPhone: normalizedPhone,
@@ -123,21 +129,27 @@ export async function createGuestBookingRequest(
 
     await expireDuePendingBookingsForCourts(client, [input.courtId], now);
 
+    // Always read venue policy fresh inside transaction (no long-lived cache)
     const venue = await getPrimaryVenue(client);
-    const endsAt = addMinutes(startsAt, input.durationMinutes);
-
-    const { courtName } = await validateBookingIntervalAgainstPolicy(client, {
+    const {
+      courtName,
+      slotStartsUtc,
+      slotLocals,
+      firstSlotStart,
+      lastSlotEnd,
+    } = await validateBookingSlotsAgainstPolicy(client, {
       venue,
       courtId: input.courtId,
-      startsAt,
-      endsAt,
+      rawSlots: input.slots,
       now,
       mode: "GUEST",
     });
 
     const holdCandidate = addMinutes(now, venue.holdDurationMinutes);
     const expiresAt =
-      holdCandidate.getTime() < startsAt.getTime() ? holdCandidate : new Date(startsAt.getTime());
+      holdCandidate.getTime() < firstSlotStart.getTime()
+        ? holdCandidate
+        : new Date(firstSlotStart.getTime());
 
     if (expiresAt.getTime() <= now.getTime()) {
       throw new ValidationError("Selected slot starts too soon to place a payment receipt hold.");
@@ -151,8 +163,8 @@ export async function createGuestBookingRequest(
     const bookingRes = await client.query<{ id: string }>(
       `INSERT INTO bookings (
          venue_id, court_id, reference, customer_name, customer_email, customer_phone,
-         starts_at, ends_at, status, source, expires_at, policy_version
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'AWAITING_PAYMENT_PROOF', 'GUEST_WEB', $9, $10)
+         starts_at, ends_at, slot_starts, status, source, expires_at, policy_version
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'AWAITING_PAYMENT_PROOF', 'GUEST_WEB', $10, $11)
        RETURNING id`,
       [
         venue.id,
@@ -161,26 +173,30 @@ export async function createGuestBookingRequest(
         normalizedName,
         normalizedEmail,
         normalizedPhone,
-        startsAt,
-        endsAt,
+        firstSlotStart,
+        lastSlotEnd,
+        slotStartsUtc,
         expiresAt,
         venue.policyVersion,
       ],
     );
     const bookingId = bookingRes.rows[0]!.id;
 
-    // 3. Enforce DB-level exclusion constraint
+    // 3. Enforce DB-level exclusion constraint across ALL selected 1-hour slots atomically
     try {
-      await client.query(
-        `INSERT INTO allocations (court_id, starts_at, ends_at, kind, booking_id, is_active)
-         VALUES ($1, $2, $3, 'BOOKING', $4, true)`,
-        [input.courtId, startsAt, endsAt, bookingId],
-      );
+      for (const slotStart of slotStartsUtc) {
+        const slotEnd = addMinutes(slotStart, SLOT_DURATION_MINUTES);
+        await client.query(
+          `INSERT INTO allocations (court_id, starts_at, ends_at, kind, booking_id, is_active)
+           VALUES ($1, $2, $3, 'BOOKING', $4, true)`,
+          [input.courtId, slotStart, slotEnd, bookingId],
+        );
+      }
     } catch (err) {
       if (isExclusionViolation(err)) {
         throw new ConflictError(
           "SLOT_UNAVAILABLE",
-          "That court time was just reserved or blocked. Please choose another available slot.",
+          "One or more selected court time slots were just reserved or blocked. Please adjust your selection.",
         );
       }
       throw err;
@@ -189,7 +205,7 @@ export async function createGuestBookingRequest(
     // 4. Create unguessable revocable private access token
     const rawToken = generateOpaqueToken(32);
     const tokenHash = sha256Hex(rawToken);
-    const tokenExpiresAt = addDays(endsAt, PRD_DEFAULTS.privateTokenRetentionDaysAfterEnd);
+    const tokenExpiresAt = addDays(lastSlotEnd, PRD_DEFAULTS.privateTokenRetentionDaysAfterEnd);
 
     await client.query(
       `INSERT INTO booking_private_tokens (booking_id, token_hash, expires_at)
@@ -199,6 +215,10 @@ export async function createGuestBookingRequest(
 
     const appBaseUrl = getEnv().appBaseUrl;
     const privateStatusUrl = `${appBaseUrl}/booking/access#${rawToken}`;
+
+    const slotStartsIso = slotStartsUtc.map((d) => d.toISOString());
+    const ranges = mergeSlotStartsIntoRanges(slotStartsIso);
+    const totalHours = slotStartsIso.length;
 
     // 5. Audit + durable notification outbox inside the same transaction
     await writeAuditEvent(client, {
@@ -211,8 +231,10 @@ export async function createGuestBookingRequest(
       newValue: {
         reference,
         courtId: input.courtId,
-        startsAt: startsAt.toISOString(),
-        endsAt: endsAt.toISOString(),
+        startsAt: firstSlotStart.toISOString(),
+        endsAt: lastSlotEnd.toISOString(),
+        slots: slotLocals,
+        totalHours,
         status: "AWAITING_PAYMENT_PROOF",
         expiresAt: expiresAt.toISOString(),
         policyVersion: venue.policyVersion,
@@ -224,8 +246,9 @@ export async function createGuestBookingRequest(
       courtName,
       venueName: venue.name,
       timezone: venue.timezone,
-      startsAtIso: startsAt.toISOString(),
-      endsAtIso: endsAt.toISOString(),
+      startsAtIso: firstSlotStart.toISOString(),
+      endsAtIso: lastSlotEnd.toISOString(),
+      slotStartsIso,
       expiresAtIso: expiresAt.toISOString(),
       customerName: normalizedName,
       paymentInstructions: venue.paymentInstructions,
@@ -254,8 +277,11 @@ export async function createGuestBookingRequest(
       courtName,
       venueName: venue.name,
       timezone: venue.timezone,
-      startsAtIso: startsAt.toISOString(),
-      endsAtIso: endsAt.toISOString(),
+      startsAtIso: firstSlotStart.toISOString(),
+      endsAtIso: lastSlotEnd.toISOString(),
+      slotStartsIso,
+      ranges,
+      totalHours,
       expiresAtIso: expiresAt.toISOString(),
     };
 
@@ -346,6 +372,7 @@ export async function getPrivateBookingStatus(
     timezone: string;
     starts_at: Date;
     ends_at: Date;
+    slot_starts: Date[];
     expires_at: Date | null;
     checked_in_at: Date | null;
     cancellation_requested_at: Date | null;
@@ -356,7 +383,7 @@ export async function getPrivateBookingStatus(
        b.id, b.reference, b.status, b.court_id,
        c.name AS court_name, c.surface_label,
        v.name AS venue_name, v.timezone,
-       b.starts_at, b.ends_at, b.expires_at, b.checked_in_at,
+       b.starts_at, b.ends_at, b.slot_starts, b.expires_at, b.checked_in_at,
        b.cancellation_requested_at, b.cancellation_request_note, b.decision_reason
      FROM bookings b
      JOIN courts c ON c.id = b.court_id
@@ -418,6 +445,12 @@ export async function getPrivateBookingStatus(
       row.status === "CONFIRMED") &&
     now.getTime() < row.starts_at.getTime();
 
+  const slotStartsIso =
+    row.slot_starts && row.slot_starts.length > 0
+      ? row.slot_starts.map((d) => d.toISOString()).sort()
+      : [row.starts_at.toISOString()];
+  const ranges = mergeSlotStartsIntoRanges(slotStartsIso);
+
   return {
     id: row.id,
     reference: row.reference,
@@ -429,6 +462,9 @@ export async function getPrivateBookingStatus(
     timezone: row.timezone,
     startsAtIso: row.starts_at.toISOString(),
     endsAtIso: row.ends_at.toISOString(),
+    slotStartsIso,
+    ranges,
+    totalHours: slotStartsIso.length,
     expiresAtIso: row.expires_at ? row.expires_at.toISOString() : null,
     checkedInAtIso: row.checked_in_at ? row.checked_in_at.toISOString() : null,
     cancellationRequestedAtIso: row.cancellation_requested_at
@@ -486,6 +522,7 @@ export async function uploadBookingReceipt(
       status: BookingStatus;
       starts_at: Date;
       ends_at: Date;
+      slot_starts: Date[];
       expires_at: Date | null;
       customer_name: string;
       customer_email: string;
@@ -496,7 +533,7 @@ export async function uploadBookingReceipt(
       admin_notification_email: string;
     }>(
       `SELECT
-         b.id, b.reference, b.status, b.starts_at, b.ends_at, b.expires_at,
+         b.id, b.reference, b.status, b.starts_at, b.ends_at, b.slot_starts, b.expires_at,
          b.customer_name, b.customer_email, b.row_version,
          c.name AS court_name, v.name AS venue_name, v.timezone, v.admin_notification_email
        FROM bookings b
@@ -609,6 +646,7 @@ export async function uploadBookingReceipt(
       timezone: booking.timezone,
       startsAtIso: booking.starts_at.toISOString(),
       endsAtIso: booking.ends_at.toISOString(),
+      slotStartsIso: booking.slot_starts.map((d) => d.toISOString()),
       customerName: booking.customer_name,
       paymentReference: cleanRefNote,
     };
@@ -729,6 +767,7 @@ export async function requestBookingCancellation(
       status: BookingStatus;
       starts_at: Date;
       ends_at: Date;
+      slot_starts: Date[];
       customer_name: string;
       cancellation_requested_at: Date | null;
       row_version: number;
@@ -738,7 +777,7 @@ export async function requestBookingCancellation(
       admin_notification_email: string;
     }>(
       `SELECT
-         b.id, b.reference, b.status, b.starts_at, b.ends_at,
+         b.id, b.reference, b.status, b.starts_at, b.ends_at, b.slot_starts,
          b.customer_name, b.cancellation_requested_at, b.row_version,
          c.name AS court_name, v.name AS venue_name, v.timezone, v.admin_notification_email
        FROM bookings b
@@ -819,6 +858,7 @@ export async function requestBookingCancellation(
       timezone: booking.timezone,
       startsAtIso: booking.starts_at.toISOString(),
       endsAtIso: booking.ends_at.toISOString(),
+      slotStartsIso: booking.slot_starts.map((d) => d.toISOString()),
       customerName: booking.customer_name,
       cancellationNote: cleanNote,
     };

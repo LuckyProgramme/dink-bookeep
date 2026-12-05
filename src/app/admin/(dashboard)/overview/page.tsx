@@ -9,7 +9,7 @@ export default async function AdminOverviewPage() {
   const [overview, notifications, auditEvents] = await Promise.all([
     getAdminOverview(pool),
     listNotifications(pool, "ALL"),
-    listAuditEvents(pool, 100),
+    listAuditEvents(pool, 250),
   ]);
 
   return (

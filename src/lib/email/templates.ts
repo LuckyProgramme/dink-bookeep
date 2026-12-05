@@ -1,4 +1,9 @@
-import { formatVenueDate, formatVenueDateTime, formatVenueTime } from "@/lib/time";
+import { formatVenueDate, formatVenueDateTime } from "@/lib/time";
+import {
+  formatBookingRangesList,
+  formatTotalHoursLabel,
+  mergeSlotStartsIntoRanges,
+} from "@/lib/booking/slots";
 import type { NotificationEventType } from "@/lib/booking/types";
 
 export interface EmailTemplatePayload {
@@ -8,6 +13,7 @@ export interface EmailTemplatePayload {
   timezone: string;
   startsAtIso: string;
   endsAtIso: string;
+  slotStartsIso?: string[];
   expiresAtIso?: string | null;
   reason?: string | null;
   customerName: string;
@@ -67,7 +73,17 @@ export function renderNotificationEmail(
   const startsAt = new Date(payload.startsAtIso);
   const endsAt = new Date(payload.endsAtIso);
   const dateStr = formatVenueDate(startsAt, payload.timezone);
-  const timeRange = `${formatVenueTime(startsAt, payload.timezone)} – ${formatVenueTime(endsAt, payload.timezone)}`;
+  const ranges =
+    payload.slotStartsIso && payload.slotStartsIso.length > 0
+      ? mergeSlotStartsIntoRanges(payload.slotStartsIso)
+      : [{ startIso: payload.startsAtIso, endIso: payload.endsAtIso }];
+  const formattedRanges = formatBookingRangesList(ranges, payload.timezone);
+  const timeRange = formattedRanges.join(", ");
+  const totalHours =
+    payload.slotStartsIso && payload.slotStartsIso.length > 0
+      ? payload.slotStartsIso.length
+      : Math.max(1, Math.round((endsAt.getTime() - startsAt.getTime()) / 3_600_000));
+  const totalHoursText = formatTotalHoursLabel(totalHours);
   const expiryStr = payload.expiresAtIso
     ? formatVenueDateTime(new Date(payload.expiresAtIso), payload.timezone)
     : null;
@@ -163,6 +179,7 @@ export function renderNotificationEmail(
     `Court: ${payload.courtName}`,
     `Date: ${dateStr}`,
     `Time: ${timeRange} (${payload.timezone})`,
+    totalHoursText,
   ];
 
   if (extraText) {
@@ -196,6 +213,7 @@ export function renderNotificationEmail(
             <tr><td style="color:#475569;">Court</td><td style="font-weight:600;">${escapeHtml(payload.courtName)}</td></tr>
             <tr><td style="color:#475569;">Date</td><td>${escapeHtml(dateStr)}</td></tr>
             <tr><td style="color:#475569;">Time</td><td>${escapeHtml(timeRange)} (${escapeHtml(payload.timezone)})</td></tr>
+            <tr><td style="color:#475569;">Duration</td><td>${escapeHtml(totalHoursText)}</td></tr>
           </table>
           ${
             extraText

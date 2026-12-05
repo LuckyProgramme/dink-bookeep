@@ -70,18 +70,16 @@ async function seed() {
       const inserted = await client.query<{ id: string }>(
         `INSERT INTO venues (
            slug, name, timezone, slot_interval_minutes, min_duration_minutes,
-           max_duration_minutes, booking_window_days, min_notice_minutes,
+           max_duration_minutes, max_slots_per_booking, booking_window_days, min_notice_minutes,
            hold_duration_minutes, approval_service_hours_note, admin_notification_email,
            retention_days, policy_version
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 30, 1)
+         ) VALUES ($1, $2, $3, $4, 60, 120, NULL, $5, $6, $7, $8, $9, 30, 1)
          RETURNING id`,
         [
           PRD_DEFAULTS.venueSlug,
           PRD_DEFAULTS.venueName,
           PRD_DEFAULTS.timezone,
           PRD_DEFAULTS.slotIntervalMinutes,
-          PRD_DEFAULTS.minDurationMinutes,
-          PRD_DEFAULTS.maxDurationMinutes,
           PRD_DEFAULTS.bookingWindowDays,
           PRD_DEFAULTS.minNoticeMinutes,
           PRD_DEFAULTS.holdDurationMinutes,
@@ -99,8 +97,7 @@ async function seed() {
           JSON.stringify({
             timezone: PRD_DEFAULTS.timezone,
             slotIntervalMinutes: PRD_DEFAULTS.slotIntervalMinutes,
-            minDurationMinutes: PRD_DEFAULTS.minDurationMinutes,
-            maxDurationMinutes: PRD_DEFAULTS.maxDurationMinutes,
+            maxSlotsPerBooking: PRD_DEFAULTS.maxSlotsPerBooking,
             bookingWindowDays: PRD_DEFAULTS.bookingWindowDays,
             minNoticeMinutes: PRD_DEFAULTS.minNoticeMinutes,
             holdDurationMinutes: PRD_DEFAULTS.holdDurationMinutes,
@@ -192,6 +189,9 @@ async function seed() {
         const ref = `DV-${refRes.rows[0]!.seq.padStart(5, "0")}`;
         const startsAt = toUtc(spec.day, spec.startHour);
         const endsAt = toUtc(spec.day, spec.startHour + spec.durationHours);
+        const slotStarts = Array.from({ length: spec.durationHours }, (_, idx) =>
+          toUtc(spec.day, spec.startHour + idx),
+        );
         const now = new Date();
         const expiresAt =
           spec.status === "AWAITING_PAYMENT_PROOF"
@@ -208,14 +208,14 @@ async function seed() {
         const bookingRes = await client.query<{ id: string }>(
           `INSERT INTO bookings (
              venue_id, court_id, reference, customer_name, customer_email, customer_phone,
-             starts_at, ends_at, status, source, expires_at, checked_in_at,
+             starts_at, ends_at, slot_starts, status, source, expires_at, checked_in_at,
              cancellation_requested_at, cancellation_request_note, decision_reason,
              decided_by_admin_id, decided_at, policy_version
            ) VALUES (
              $1, $2, $3, $4, $5, $6,
-             $7, $8, $9, $10, $11, $12,
-             $13, $14, $15,
-             $16, $17, 1
+             $7, $8, $9, $10, $11, $12, $13,
+             $14, $15, $16,
+             $17, $18, 1
            ) RETURNING id`,
           [
             venueId,
@@ -226,6 +226,7 @@ async function seed() {
             spec.phone,
             startsAt,
             endsAt,
+            slotStarts,
             spec.status,
             spec.source,
             expiresAt,
@@ -240,11 +241,14 @@ async function seed() {
         const bookingId = bookingRes.rows[0]!.id;
 
         if (spec.allocate) {
-          await client.query(
-            `INSERT INTO allocations (court_id, starts_at, ends_at, kind, booking_id, is_active)
-             VALUES ($1, $2, $3, 'BOOKING', $4, true)`,
-            [courtIds[spec.courtIdx]!, startsAt, endsAt, bookingId],
-          );
+          for (const slotStart of slotStarts) {
+            const slotEnd = new Date(slotStart.getTime() + 3_600_000);
+            await client.query(
+              `INSERT INTO allocations (court_id, starts_at, ends_at, kind, booking_id, is_active)
+               VALUES ($1, $2, $3, 'BOOKING', $4, true)`,
+              [courtIds[spec.courtIdx]!, slotStart, slotEnd, bookingId],
+            );
+          }
         }
 
         const rawToken = generateOpaqueToken(32);

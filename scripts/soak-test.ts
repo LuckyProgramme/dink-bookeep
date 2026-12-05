@@ -89,7 +89,7 @@ async function main() {
     cycles++;
     const dayStr = baseDay.plus({ days: cycles % 5 }).toISODate()!;
     try {
-      await getPublicAvailability(pool, { date: dayStr, durationMinutes: 60 });
+      await getPublicAvailability(pool, { date: dayStr });
       reads++;
 
       const courtId = courtIds[cycles % courtIds.length]!;
@@ -104,8 +104,7 @@ async function main() {
         pool,
         {
           courtId,
-          startsAt: startUtc,
-          durationMinutes: 60,
+          slots: [startUtc],
           customerName: `Soak Tester ${cycles}`,
           customerEmail: `soak${cycles}@example.test`,
           customerPhone: "+639175551234",

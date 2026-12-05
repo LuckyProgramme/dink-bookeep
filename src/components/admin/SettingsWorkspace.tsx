@@ -41,9 +41,13 @@ export function SettingsWorkspace({
   const [history, setHistory] = useState(initialHistory);
   const [name, setName] = useState(initialVenue.name);
   const [timezone, setTimezone] = useState(initialVenue.timezone);
-  const [slotIntervalMinutes, setSlotIntervalMinutes] = useState(initialVenue.slotIntervalMinutes);
-  const [minDurationMinutes, setMinDurationMinutes] = useState(initialVenue.minDurationMinutes);
-  const [maxDurationMinutes, setMaxDurationMinutes] = useState(initialVenue.maxDurationMinutes);
+  const [maxSlotsNoLimit, setMaxSlotsNoLimit] = useState(
+    initialVenue.maxSlotsPerBooking === null,
+  );
+  const [maxSlotsInput, setMaxSlotsInput] = useState(
+    initialVenue.maxSlotsPerBooking !== null ? String(initialVenue.maxSlotsPerBooking) : "",
+  );
+  const [maxSlotsError, setMaxSlotsError] = useState<string | null>(null);
   const [bookingWindowDays, setBookingWindowDays] = useState(initialVenue.bookingWindowDays);
   const [minNoticeMinutes, setMinNoticeMinutes] = useState(initialVenue.minNoticeMinutes);
   const [holdDurationMinutes, setHoldDurationMinutes] = useState(initialVenue.holdDurationMinutes);
@@ -71,12 +75,56 @@ export function SettingsWorkspace({
     };
   }, [qrPreviewUrl]);
 
+  const validateMaxSlots = (noLimit: boolean, rawVal: string): { valid: boolean; value: number | null; message: string | null } => {
+    if (noLimit) {
+      return { valid: true, value: null, message: null };
+    }
+    const trimmed = rawVal.trim();
+    if (!trimmed) {
+      return {
+        valid: false,
+        value: null,
+        message: "Enter a whole number >= 1, or enable No limit.",
+      };
+    }
+    if (!/^\d+$/.test(trimmed)) {
+      return {
+        valid: false,
+        value: null,
+        message: "Max time slots per booking must be a whole number (1 or greater).",
+      };
+    }
+    const num = Number(trimmed);
+    if (!Number.isInteger(num) || num < 1) {
+      return {
+        valid: false,
+        value: null,
+        message: "Max time slots per booking must be at least 1.",
+      };
+    }
+    if (num > 10000) {
+      return {
+        valid: false,
+        value: null,
+        message: "Max time slots per booking is too large.",
+      };
+    }
+    return { valid: true, value: num, message: null };
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
     setError(null);
     setSavedNotice(null);
+    setMaxSlotsError(null);
 
+    const maxSlotsCheck = validateMaxSlots(maxSlotsNoLimit, maxSlotsInput);
+    if (!maxSlotsCheck.valid) {
+      setMaxSlotsError(maxSlotsCheck.message);
+      return;
+    }
+
+    setSaving(true);
     try {
       const parsedRetention = Number(retentionDays.trim());
       await adminFetch<{ venue: VenuePolicy }>("/api/admin/settings", {
@@ -85,9 +133,7 @@ export function SettingsWorkspace({
           rowVersion: venue.rowVersion,
           name: name.trim(),
           timezone: timezone.trim(),
-          slotIntervalMinutes: Number(slotIntervalMinutes),
-          minDurationMinutes: Number(minDurationMinutes),
-          maxDurationMinutes: Number(maxDurationMinutes),
+          maxSlotsPerBooking: maxSlotsCheck.value,
           bookingWindowDays: Number(bookingWindowDays),
           minNoticeMinutes: Number(minNoticeMinutes),
           holdDurationMinutes: Number(holdDurationMinutes),
@@ -103,6 +149,10 @@ export function SettingsWorkspace({
         policyHistory: typeof initialHistory;
       }>("/api/admin/settings");
       setVenue(fresh.venue);
+      setMaxSlotsNoLimit(fresh.venue.maxSlotsPerBooking === null);
+      setMaxSlotsInput(
+        fresh.venue.maxSlotsPerBooking !== null ? String(fresh.venue.maxSlotsPerBooking) : "",
+      );
       setRetention(fresh.retention);
       setRetentionDays(String(fresh.venue.retentionDays));
       setPaymentInstructions(fresh.venue.paymentInstructions);
@@ -246,6 +296,7 @@ export function SettingsWorkspace({
 
       <form
         onSubmit={handleSave}
+        noValidate
         className="space-y-5 rounded-2xl border border-[#DCE3EC] bg-white p-5 shadow-sm sm:p-6"
       >
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -277,19 +328,50 @@ export function SettingsWorkspace({
             />
           </div>
 
-          <div>
-            <label htmlFor="vs-interval" className="block text-sm font-bold text-[#001F49]">
-              Slot interval (minutes)
+          <div className="sm:col-span-2">
+            <label htmlFor="vs-max-slots" className="block text-sm font-bold text-[#001F49]">
+              Max time slots per booking
             </label>
-            <select
-              id="vs-interval"
-              value={slotIntervalMinutes}
-              onChange={(e) => setSlotIntervalMinutes(Number(e.target.value))}
-              className="mt-1 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] px-3 text-sm"
-            >
-              <option value={60}>60 minutes</option>
-              <option value={30}>30 minutes</option>
-            </select>
+            <div className="mt-1 flex flex-wrap items-center gap-3">
+              <input
+                id="vs-max-slots"
+                type="text"
+                inputMode="numeric"
+                disabled={maxSlotsNoLimit}
+                value={maxSlotsNoLimit ? "" : maxSlotsInput}
+                placeholder={maxSlotsNoLimit ? "No limit" : "e.g. 3"}
+                onChange={(e) => {
+                  setMaxSlotsInput(e.target.value);
+                  setMaxSlotsError(null);
+                }}
+                className="min-h-[44px] w-40 rounded-lg border border-[#DCE3EC] px-3 text-sm disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
+              />
+              <label
+                htmlFor="vs-max-slots-nolimit"
+                className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-lg border border-[#DCE3EC] bg-[#F8FAFC] px-3.5 text-sm font-semibold text-[#001F49]"
+              >
+                <input
+                  id="vs-max-slots-nolimit"
+                  type="checkbox"
+                  checked={maxSlotsNoLimit}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setMaxSlotsNoLimit(checked);
+                    setMaxSlotsError(null);
+                  }}
+                  className="h-4 w-4 accent-[#00766B]"
+                />
+                <span>No limit</span>
+              </label>
+            </div>
+            {maxSlotsError && (
+              <p role="alert" className="mt-1 text-xs font-semibold text-rose-700">
+                {maxSlotsError}
+              </p>
+            )}
+            <p className="mt-1 text-xs text-slate-600">
+              Applies to new booking requests only. Existing bookings are not affected.
+            </p>
           </div>
 
           <div>
@@ -304,40 +386,6 @@ export function SettingsWorkspace({
               required
               value={bookingWindowDays}
               onChange={(e) => setBookingWindowDays(Number(e.target.value))}
-              className="mt-1 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] px-3 text-sm"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="vs-min-dur" className="block text-sm font-bold text-[#001F49]">
-              Min booking duration (minutes)
-            </label>
-            <input
-              id="vs-min-dur"
-              type="number"
-              min={30}
-              max={240}
-              step={30}
-              required
-              value={minDurationMinutes}
-              onChange={(e) => setMinDurationMinutes(Number(e.target.value))}
-              className="mt-1 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] px-3 text-sm"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="vs-max-dur" className="block text-sm font-bold text-[#001F49]">
-              Max booking duration (minutes)
-            </label>
-            <input
-              id="vs-max-dur"
-              type="number"
-              min={30}
-              max={480}
-              step={30}
-              required
-              value={maxDurationMinutes}
-              onChange={(e) => setMaxDurationMinutes(Number(e.target.value))}
               className="mt-1 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] px-3 text-sm"
             />
           </div>

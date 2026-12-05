@@ -17,6 +17,7 @@ import { type AllowedImageMime, validateImageBuffer } from "@/lib/image-validati
 import { expireDuePendingBookingsForCourts } from "./expiry";
 import { getPrimaryVenue } from "./policy";
 import { getRetentionStatusSummary } from "./retention";
+import { SLOT_DURATION_MINUTES } from "./slots";
 
 export interface ScheduleConflictItem {
   kind: "BOOKING" | "BLOCK";
@@ -66,9 +67,7 @@ export async function updateVenueSettingsAdmin(
     rowVersion: number;
     name: string;
     timezone: string;
-    slotIntervalMinutes: number;
-    minDurationMinutes: number;
-    maxDurationMinutes: number;
+    maxSlotsPerBooking: number | null;
     bookingWindowDays: number;
     minNoticeMinutes: number;
     holdDurationMinutes: number;
@@ -84,14 +83,11 @@ export async function updateVenueSettingsAdmin(
   if (!DateTime.now().setZone(input.timezone).isValid) {
     throw new ValidationError(`"${input.timezone}" is not a valid IANA timezone.`);
   }
-  if (input.minDurationMinutes > input.maxDurationMinutes) {
-    throw new ValidationError("Minimum duration cannot exceed maximum duration.");
-  }
   if (
-    input.minDurationMinutes % input.slotIntervalMinutes !== 0 ||
-    input.maxDurationMinutes % input.slotIntervalMinutes !== 0
+    input.maxSlotsPerBooking !== null &&
+    (!Number.isInteger(input.maxSlotsPerBooking) || input.maxSlotsPerBooking < 1)
   ) {
-    throw new ValidationError("Min and max durations must be exact multiples of the slot interval.");
+    throw new ValidationError("Max time slots per booking must be a whole number >= 1 or No limit.");
   }
 
   return withTransaction(async (client) => {
@@ -100,9 +96,13 @@ export async function updateVenueSettingsAdmin(
       timezone: string;
       policy_version: number;
       row_version: number;
+      max_slots_per_booking: number | null;
       hold_duration_minutes: number;
       retention_days: number;
-    }>(`SELECT id, timezone, policy_version, row_version, hold_duration_minutes, retention_days FROM venues ORDER BY created_at ASC LIMIT 1 FOR UPDATE`);
+    }>(
+      `SELECT id, timezone, policy_version, row_version, max_slots_per_booking, hold_duration_minutes, retention_days
+       FROM venues ORDER BY created_at ASC LIMIT 1 FOR UPDATE`,
+    );
 
     const current = venueRes.rows[0];
     if (!current) {
@@ -115,7 +115,7 @@ export async function updateVenueSettingsAdmin(
       );
     }
 
-    // If timezone changes, ensure no active future reservation crosses midnight in the new timezone
+    // If timezone changes, ensure no active future reservation slot crosses midnight in the new timezone
     if (current.timezone !== input.timezone) {
       const activeBookings = await client.query<{
         id: string;
@@ -125,15 +125,25 @@ export async function updateVenueSettingsAdmin(
         status: string;
         starts_at: Date;
         ends_at: Date;
+        slot_starts: Date[];
       }>(
-        `SELECT b.id, b.reference, b.court_id, c.name AS court_name, b.status, b.starts_at, b.ends_at
+        `SELECT b.id, b.reference, b.court_id, c.name AS court_name, b.status, b.starts_at, b.ends_at, b.slot_starts
          FROM bookings b
          JOIN courts c ON c.id = b.court_id
          WHERE b.venue_id = $1 AND b.status IN ('AWAITING_PAYMENT_PROOF', 'PENDING', 'CONFIRMED') AND b.ends_at > $2`,
         [current.id, now],
       );
       const conflicts: ScheduleConflictItem[] = activeBookings.rows
-        .filter((b) => !isSameVenueLocalDate(b.starts_at, b.ends_at, input.timezone))
+        .filter((b) =>
+          b.slot_starts.some(
+            (slotStart) =>
+              !isSameVenueLocalDate(
+                slotStart,
+                new Date(slotStart.getTime() + SLOT_DURATION_MINUTES * 60_000),
+                input.timezone,
+              ),
+          ),
+        )
         .map((b) => ({
           kind: "BOOKING",
           id: b.id,
@@ -163,26 +173,24 @@ export async function updateVenueSettingsAdmin(
        SET name = $2,
            timezone = $3,
            slot_interval_minutes = $4,
-           min_duration_minutes = $5,
-           max_duration_minutes = $6,
-           booking_window_days = $7,
-           min_notice_minutes = $8,
-           hold_duration_minutes = $9,
-           approval_service_hours_note = $10,
-           admin_notification_email = $11,
-           payment_instructions = $12,
-           retention_days = $13,
-           policy_version = $14,
-           row_version = $15,
-           updated_at = $16
+           max_slots_per_booking = $5,
+           booking_window_days = $6,
+           min_notice_minutes = $7,
+           hold_duration_minutes = $8,
+           approval_service_hours_note = $9,
+           admin_notification_email = $10,
+           payment_instructions = $11,
+           retention_days = $12,
+           policy_version = $13,
+           row_version = $14,
+           updated_at = $15
        WHERE id = $1`,
       [
         current.id,
         input.name,
         input.timezone,
-        input.slotIntervalMinutes,
-        input.minDurationMinutes,
-        input.maxDurationMinutes,
+        SLOT_DURATION_MINUTES,
+        input.maxSlotsPerBooking,
         input.bookingWindowDays,
         input.minNoticeMinutes,
         input.holdDurationMinutes,
@@ -199,9 +207,8 @@ export async function updateVenueSettingsAdmin(
     const snapshot = {
       name: input.name,
       timezone: input.timezone,
-      slotIntervalMinutes: input.slotIntervalMinutes,
-      minDurationMinutes: input.minDurationMinutes,
-      maxDurationMinutes: input.maxDurationMinutes,
+      slotIntervalMinutes: SLOT_DURATION_MINUTES,
+      maxSlotsPerBooking: input.maxSlotsPerBooking,
       bookingWindowDays: input.bookingWindowDays,
       minNoticeMinutes: input.minNoticeMinutes,
       holdDurationMinutes: input.holdDurationMinutes,
@@ -224,6 +231,7 @@ export async function updateVenueSettingsAdmin(
       action: "VENUE_SETTINGS_UPDATED",
       previousValue: {
         policyVersion: current.policy_version,
+        maxSlotsPerBooking: current.max_slots_per_booking ?? null,
         holdDurationMinutes: current.hold_duration_minutes,
         retentionDays: current.retention_days,
       },
@@ -523,8 +531,9 @@ export async function updateCourtAdmin(
         status: string;
         starts_at: Date;
         ends_at: Date;
+        slot_starts: Date[];
       }>(
-        `SELECT id, reference, status, starts_at, ends_at
+        `SELECT id, reference, status, starts_at, ends_at, slot_starts
          FROM bookings
          WHERE court_id = $1
            AND status IN ('AWAITING_PAYMENT_PROOF', 'PENDING', 'CONFIRMED')
@@ -552,19 +561,23 @@ export async function updateCourtAdmin(
         if (overrideDates.has(localDate)) {
           continue;
         }
-        const dtStart = toVenueDateTime(b.starts_at, venue.timezone);
-        const dtEnd = toVenueDateTime(new Date(b.ends_at.getTime() - 1), venue.timezone);
-        const dow = dtStart.weekday % 7;
-        const schedule = hoursByDow.get(dow);
-        const startMin = dtStart.hour * 60 + dtStart.minute;
-        const endMin = dtEnd.hour * 60 + dtEnd.minute + 1;
+        const hasSlotConflict = b.slot_starts.some((slotStart) => {
+          const slotEnd = new Date(slotStart.getTime() + SLOT_DURATION_MINUTES * 60_000);
+          const dtStart = toVenueDateTime(slotStart, venue.timezone);
+          const dtEnd = toVenueDateTime(new Date(slotEnd.getTime() - 1), venue.timezone);
+          const dow = dtStart.weekday % 7;
+          const schedule = hoursByDow.get(dow);
+          const startMin = dtStart.hour * 60 + dtStart.minute;
+          const endMin = dtEnd.hour * 60 + dtEnd.minute + 1;
+          return (
+            !schedule ||
+            !schedule.isOpen ||
+            startMin < parseTimeToMinutes(schedule.openTime) ||
+            endMin > parseTimeToMinutes(schedule.closeTime)
+          );
+        });
 
-        if (
-          !schedule ||
-          !schedule.isOpen ||
-          startMin < parseTimeToMinutes(schedule.openTime) ||
-          endMin > parseTimeToMinutes(schedule.closeTime)
-        ) {
+        if (hasSlotConflict) {
           conflicts.push({
             kind: "BOOKING",
             id: b.id,

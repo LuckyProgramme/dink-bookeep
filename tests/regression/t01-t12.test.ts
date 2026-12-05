@@ -232,8 +232,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-02", 10),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-02", 10)],
         customerName: "Secret Player Name",
         customerEmail: "secret.player@example.test",
         customerPhone: "+639179998888",
@@ -258,7 +257,6 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
     // Check 1-hour availability
     const avail1h = await getPublicAvailability(pool, {
       date: "2026-12-02",
-      durationMinutes: 60,
       nowOverride: BASE_NOW,
     });
 
@@ -273,25 +271,13 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
     const findSlot = (slots: typeof c1Slots1h, hour: number) =>
       slots.find((s) => s.startIso === new Date(manilaIso("2026-12-02", hour)).toISOString())!;
 
+    expect(findSlot(c1Slots1h, 8).available).toBe(true);
     expect(findSlot(c1Slots1h, 9).available).toBe(true);
     expect(findSlot(c1Slots1h, 10).available).toBe(false);
     expect(findSlot(c1Slots1h, 11).available).toBe(true);
     expect(findSlot(c1Slots1h, 12).available).toBe(false);
     expect(findSlot(c1Slots1h, 13).available).toBe(true);
-
-    // Check 2-hour contiguous interval requirement
-    const avail2h = await getPublicAvailability(pool, {
-      date: "2026-12-02",
-      durationMinutes: 120,
-      nowOverride: BASE_NOW,
-    });
-    const c1Slots2h = avail2h.courts[0]!.slots;
-    expect(findSlot(c1Slots2h, 8).available).toBe(true); // 08:00-10:00 adjacent to 10:00-11:00
-    expect(findSlot(c1Slots2h, 9).available).toBe(false); // 09:00-11:00 overlaps 10:00-11:00
-    expect(findSlot(c1Slots2h, 10).available).toBe(false);
-    expect(findSlot(c1Slots2h, 11).available).toBe(false); // 11:00-13:00 overlaps 12:00 block
-    expect(findSlot(c1Slots2h, 13).available).toBe(true); // 13:00-15:00 free
-    expect(findSlot(c1Slots2h, 21).available).toBe(false); // 21:00-23:00 exceeds 22:00 close
+    expect(findSlot(c1Slots1h, 21).available).toBe(true);
 
     // Public response contains zero customer PII or references
     const serialized = JSON.stringify(avail1h);
@@ -311,8 +297,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
           pool,
           {
             courtId: court1,
-            startsAt: startIso,
-            durationMinutes: 60,
+            slots: [startIso],
             customerName: `Racer ${i}`,
             customerEmail: `racer${i}@example.test`,
             customerPhone: ` +63 917-555-${String(1000 + i)} `,
@@ -342,8 +327,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
     const replayKey = "idem-replay-key-001";
     const payload = {
       courtId: court1,
-      startsAt: manilaIso("2026-12-03", 16),
-      durationMinutes: 60,
+      slots: [manilaIso("2026-12-03", 16)],
       customerName: "Juan Dela Cruz",
       customerEmail: "juan@example.test",
       customerPhone: "+63 917 123 4567",
@@ -374,7 +358,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
     await expect(
       createGuestBookingRequest(
         pool,
-        { ...payload, durationMinutes: 120 },
+        { ...payload, slots: [manilaIso("2026-12-03", 16), manilaIso("2026-12-03", 17)] },
         replayKey,
         BASE_NOW,
       ),
@@ -388,8 +372,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-04", 10),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-04", 10)],
         customerName: "Before Expiry",
         customerEmail: "b1@example.test",
         customerPhone: "+639171110001",
@@ -414,8 +397,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-04", 12),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-04", 12)],
         customerName: "Exact Expiry",
         customerEmail: "b2@example.test",
         customerPhone: "+639171110002",
@@ -435,8 +417,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-04", 14),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-04", 14)],
         customerName: "Race Expiry",
         customerEmail: "b3@example.test",
         customerPhone: "+639171110003",
@@ -473,8 +454,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-05", 10),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-05", 10)],
         customerName: "Mover A",
         customerEmail: "movera@example.test",
         customerPhone: "+639171110010",
@@ -486,8 +466,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court2,
-        startsAt: manilaIso("2026-12-05", 10),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-05", 10)],
         customerName: "Blocker B",
         customerEmail: "blockerb@example.test",
         customerPhone: "+639171110011",
@@ -505,8 +484,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
         {
           rowVersion: 1,
           courtId: court2,
-          startsAt: manilaIso("2026-12-05", 10),
-          durationMinutes: 60,
+          slots: [manilaIso("2026-12-05", 10)],
           reason: "Occupied test",
         },
         BASE_NOW,
@@ -525,8 +503,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       {
         rowVersion: 1,
         courtId: court2,
-        startsAt: manilaIso("2026-12-05", 15),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-05", 15)],
         reason: "Player requested afternoon slot",
       },
       BASE_NOW,
@@ -542,8 +519,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-05", 16),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-05", 16)],
         customerName: "Cross C",
         customerEmail: "crossc@example.test",
         customerPhone: "+639171110012",
@@ -560,8 +536,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
         {
           rowVersion: 2,
           courtId: court1,
-          startsAt: manilaIso("2026-12-05", 18),
-          durationMinutes: 60,
+          slots: [manilaIso("2026-12-05", 18)],
           reason: "Cross move 1",
         },
         BASE_NOW,
@@ -573,8 +548,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
         {
           rowVersion: 1,
           courtId: court2,
-          startsAt: manilaIso("2026-12-05", 18),
-          durationMinutes: 60,
+          slots: [manilaIso("2026-12-05", 18)],
           reason: "Cross move 2",
         },
         BASE_NOW,
@@ -587,8 +561,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
         {
           rowVersion: 2,
           courtId: court1,
-          startsAt: manilaIso("2026-12-05", 18),
-          durationMinutes: 60,
+          slots: [manilaIso("2026-12-05", 18)],
           reason: "Contend 3",
         },
         BASE_NOW,
@@ -612,8 +585,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-06", 9),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-06", 9)],
         customerName: "Cancel Req Player",
         customerEmail: "cancelreq@example.test",
         customerPhone: "+639171110020",
@@ -654,8 +626,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-06", 11),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-06", 11)],
         customerName: "Decline Player",
         customerEmail: "decline@example.test",
         customerPhone: "+639171110021",
@@ -675,8 +646,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-06", 13),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-06", 13)],
         customerName: "Expire Player",
         customerEmail: "expire@example.test",
         customerPhone: "+639171110022",
@@ -696,8 +666,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-07", 9),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-07", 9)],
         customerName: "Player A",
         customerEmail: "playera@example.test",
         customerPhone: "+639171110030",
@@ -709,8 +678,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-07", 11),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-07", 11)],
         customerName: "Player B",
         customerEmail: "playerb@example.test",
         customerPhone: "+639171110031",
@@ -910,8 +878,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
         pool,
         {
           courtId: court1,
-          startsAt: slotIso,
-          durationMinutes: 60,
+          slots: [slotIso],
           customerName: "Online Racer",
           customerEmail: "online@example.test",
           customerPhone: "+639171110040",
@@ -924,8 +891,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
         fixture.admin,
         {
           courtId: court1,
-          startsAt: slotIso,
-          durationMinutes: 60,
+          slots: [slotIso],
           customerName: "Walk-in Racer",
           customerEmail: "walkin@example.test",
           customerPhone: "+639171110041",
@@ -947,8 +913,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
         pool,
         {
           courtId: court2,
-          startsAt: blockStart,
-          durationMinutes: 60,
+          slots: [blockStart],
           customerName: "Court2 Racer",
           customerEmail: "c2@example.test",
           customerPhone: "+639171110042",
@@ -996,8 +961,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-09", 10),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-09", 10)],
         customerName: "Policy Pin Player",
         customerEmail: "pin@example.test",
         customerPhone: "+639171110043",
@@ -1013,9 +977,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
         rowVersion: 1,
         name: PRD_DEFAULTS.venueName,
         timezone: "Asia/Manila",
-        slotIntervalMinutes: 60,
-        minDurationMinutes: 60,
-        maxDurationMinutes: 120,
+        maxSlotsPerBooking: null,
         bookingWindowDays: 30,
         minNoticeMinutes: 60,
         holdDurationMinutes: 10,
@@ -1042,8 +1004,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-10", 9),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-10", 9)],
         customerName: "Outage Player",
         customerEmail: "outage@example.test",
         customerPhone: "+639171110050",
@@ -1102,8 +1063,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-10", 11),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-10", 11)],
         customerName: "Cancel Fast Player",
         customerEmail: "fast@example.test",
         customerPhone: "+639171110051",
@@ -1142,8 +1102,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
           pool,
           {
             courtId: court1,
-            startsAt: dec2_08am,
-            durationMinutes: 60,
+            slots: [dec2_08am],
             customerName: "Notice Short",
             customerEmail: "ns@example.test",
             customerPhone: "+639171110060",
@@ -1158,8 +1117,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
         pool,
         {
           courtId: court1,
-          startsAt: dec2_08am,
-          durationMinutes: 60,
+          slots: [dec2_08am],
           customerName: "Notice Exact",
           customerEmail: "ne@example.test",
           customerPhone: "+639171110069",
@@ -1177,8 +1135,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
         pool,
         {
           courtId: court1,
-          startsAt: manilaIso(day30, 10),
-          durationMinutes: 60,
+          slots: [manilaIso(day30, 10)],
           customerName: "Day 30",
           customerEmail: "d30@example.test",
           customerPhone: "+639171110061",
@@ -1193,8 +1150,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
           pool,
           {
             courtId: court1,
-            startsAt: manilaIso(day31, 10),
-            durationMinutes: 60,
+            slots: [manilaIso(day31, 10)],
             customerName: "Day 31",
             customerEmail: "d31@example.test",
             customerPhone: "+639171110062",
@@ -1204,7 +1160,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
         ),
       ).rejects.toBeInstanceOf(ValidationError);
 
-      // Cross-midnight rejection even when hours open up to 24:00 (23:00 for 2h = 01:00 next day)
+      // Cross-midnight / multi-date rejection
       await pool.query(
         `UPDATE court_weekly_hours SET close_time = '23:59:00' WHERE court_id = $1`,
         [court1],
@@ -1214,8 +1170,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
           pool,
           {
             courtId: court1,
-            startsAt: manilaIso("2026-12-02", 23),
-            durationMinutes: 120,
+            slots: [manilaIso("2026-12-02", 23), manilaIso("2026-12-03", 0)],
             customerName: "Cross Midnight",
             customerEmail: "mid@example.test",
             customerPhone: "+639171110063",
@@ -1223,7 +1178,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
           "t09-idem-midnight",
           manilaMidnightPlus,
         ),
-      ).rejects.toMatchObject({ message: expect.stringContaining("midnight") });
+      ).rejects.toBeInstanceOf(ValidationError);
     } finally {
       process.env.TZ = prevTz;
     }
@@ -1236,8 +1191,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-01", 10),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-01", 10)],
         customerName: "Attendance Player",
         customerEmail: "att@example.test",
         customerPhone: "+639171110070",
@@ -1339,8 +1293,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-12", 10),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-12", 10)],
         customerName: "Recovered Player",
         customerEmail: "recovered@example.test",
         customerPhone: "+639171110081",
@@ -1352,8 +1305,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-12", 10),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-12", 10)],
         customerName: "Recovered Player",
         customerEmail: "recovered@example.test",
         customerPhone: "+639171110081",
@@ -1403,8 +1355,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-13", 10),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-13", 10)],
         customerName: "Receipt Player A",
         customerEmail: "receipta@example.test",
         customerPhone: "+639171110090",
@@ -1416,8 +1367,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-13", 12),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-13", 12)],
         customerName: "Receipt Player B",
         customerEmail: "receiptb@example.test",
         customerPhone: "+639171110091",
@@ -1618,8 +1568,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-13", 16),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-13", 16)],
         customerName: "Paid Confirm Player",
         customerEmail: "paidconfirm@example.test",
         customerPhone: "+639171110099",
@@ -1662,8 +1611,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-12-13", 14),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-13", 14)],
         customerName: "Override Player C",
         customerEmail: "overridec@example.test",
         customerPhone: "+639171110092",
@@ -1722,8 +1670,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-10-31", 9),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-10-31", 9)],
         customerName: "Pii Target Alpha",
         customerEmail: "alpha.secret@example.test",
         customerPhone: "+639179990001",
@@ -1769,8 +1716,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-10-31", 11),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-10-31", 11)],
         customerName: "Pii Target Beta",
         customerEmail: "beta.secret@example.test",
         customerPhone: "+639179990002",
@@ -1795,8 +1741,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court3,
-        startsAt: manilaIso("2026-10-31", 14),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-10-31", 14)],
         customerName: "Pii Target Gamma",
         customerEmail: "gamma.secret@example.test",
         customerPhone: "+639179990003",
@@ -1811,8 +1756,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court1,
-        startsAt: manilaIso("2026-11-02", 9),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-11-02", 9)],
         customerName: "Recent Protected Player",
         customerEmail: "recent.keep@example.test",
         customerPhone: "+639178880004",
@@ -1844,8 +1788,7 @@ describe("DinkVision PRD Regression Suite (T01-T14)", () => {
       pool,
       {
         courtId: court2,
-        startsAt: manilaIso("2026-12-02", 10),
-        durationMinutes: 60,
+        slots: [manilaIso("2026-12-02", 10)],
         customerName: "Future Protected Player",
         customerEmail: "future.keep@example.test",
         customerPhone: "+639178880005",

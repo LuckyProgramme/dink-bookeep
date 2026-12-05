@@ -1,3 +1,5 @@
+import type { BookingTimeRange } from "./slots";
+
 export type BookingStatus =
   | "AWAITING_PAYMENT_PROOF"
   | "PENDING"
@@ -30,8 +32,7 @@ export interface VenuePolicy {
   name: string;
   timezone: string;
   slotIntervalMinutes: number;
-  minDurationMinutes: number;
-  maxDurationMinutes: number;
+  maxSlotsPerBooking: number | null;
   bookingWindowDays: number;
   minNoticeMinutes: number;
   holdDurationMinutes: number;
@@ -66,6 +67,7 @@ export interface PublicCourtSummary {
 export interface AvailabilitySlot {
   startIso: string;
   endIso: string;
+  slotLocal: string;
   label: string;
   available: boolean;
   reasonCode:
@@ -92,8 +94,7 @@ export interface PublicAvailabilityResponse {
     name: string;
     timezone: string;
     slotIntervalMinutes: number;
-    minDurationMinutes: number;
-    maxDurationMinutes: number;
+    maxSlotsPerBooking: number | null;
     bookingWindowDays: number;
     minNoticeMinutes: number;
     holdDurationMinutes: number;
@@ -102,7 +103,7 @@ export interface PublicAvailabilityResponse {
   date: string;
   minDate: string;
   maxDate: string;
-  durationMinutes: number;
+  slotDurationMinutes: number;
   serverNowIso: string;
   courts: CourtAvailability[];
 }
@@ -118,6 +119,9 @@ export interface PrivateBookingStatusView {
   timezone: string;
   startsAtIso: string;
   endsAtIso: string;
+  slotStartsIso: string[];
+  ranges: BookingTimeRange[];
+  totalHours: number;
   expiresAtIso: string | null;
   checkedInAtIso: string | null;
   cancellationRequestedAtIso: string | null;
@@ -142,6 +146,9 @@ export interface BookingSummaryAdmin {
   customerPhone: string;
   startsAtIso: string;
   endsAtIso: string;
+  slotStartsIso: string[];
+  ranges: BookingTimeRange[];
+  totalHours: number;
   status: BookingStatus;
   source: BookingSource;
   expiresAtIso: string | null;

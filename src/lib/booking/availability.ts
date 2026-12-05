@@ -1,6 +1,5 @@
 import type { Pool } from "pg";
 import { getPool } from "@/lib/db";
-import { ValidationError } from "@/lib/errors";
 import {
   addMinutes,
   formatVenueTime,
@@ -10,6 +9,7 @@ import {
   localDateToUtcRange,
 } from "@/lib/time";
 import { getPrimaryVenue, resolveCourtsEffectiveHoursForDate } from "./policy";
+import { SLOT_DURATION_MINUTES, formatSlotStartLocal } from "./slots";
 import type {
   AvailabilitySlot,
   CourtAvailability,
@@ -28,7 +28,6 @@ export async function getPublicAvailability(
   pool: Pool = getPool(),
   opts: {
     date: string;
-    durationMinutes: number;
     courtId?: string;
     nowOverride?: Date;
     venueOverride?: VenuePolicy;
@@ -36,17 +35,6 @@ export async function getPublicAvailability(
 ): Promise<PublicAvailabilityResponse> {
   const now = getServerNow(opts.nowOverride);
   const venue = opts.venueOverride ?? (await getPrimaryVenue(pool));
-
-  if (
-    !Number.isInteger(opts.durationMinutes) ||
-    opts.durationMinutes < venue.minDurationMinutes ||
-    opts.durationMinutes > venue.maxDurationMinutes ||
-    opts.durationMinutes % venue.slotIntervalMinutes !== 0
-  ) {
-    throw new ValidationError(
-      `Duration must be between ${venue.minDurationMinutes} and ${venue.maxDurationMinutes} minutes in ${venue.slotIntervalMinutes}-minute increments.`,
-    );
-  }
 
   const { dayStartUtc, dayEndUtc } = localDateToUtcRange(opts.date, venue.timezone);
   const { minDate, maxDate } = getVenueDateWindowBounds(
@@ -121,7 +109,7 @@ export async function getPublicAvailability(
     if (hours.isOpen) {
       let cursor = new Date(hours.openUtc.getTime());
       while (cursor.getTime() < hours.closeUtc.getTime()) {
-        const slotEnd = addMinutes(cursor, opts.durationMinutes);
+        const slotEnd = addMinutes(cursor, SLOT_DURATION_MINUTES);
         const startMs = cursor.getTime();
         const endMs = slotEnd.getTime();
 
@@ -154,12 +142,13 @@ export async function getPublicAvailability(
         slots.push({
           startIso: cursor.toISOString(),
           endIso: slotEnd.toISOString(),
+          slotLocal: formatSlotStartLocal(cursor, venue.timezone),
           label: formatVenueTime(cursor, venue.timezone),
           available,
           reasonCode,
         });
 
-        cursor = addMinutes(cursor, venue.slotIntervalMinutes);
+        cursor = addMinutes(cursor, SLOT_DURATION_MINUTES);
       }
     }
 
@@ -181,9 +170,8 @@ export async function getPublicAvailability(
     venue: {
       name: venue.name,
       timezone: venue.timezone,
-      slotIntervalMinutes: venue.slotIntervalMinutes,
-      minDurationMinutes: venue.minDurationMinutes,
-      maxDurationMinutes: venue.maxDurationMinutes,
+      slotIntervalMinutes: SLOT_DURATION_MINUTES,
+      maxSlotsPerBooking: venue.maxSlotsPerBooking,
       bookingWindowDays: venue.bookingWindowDays,
       minNoticeMinutes: venue.minNoticeMinutes,
       holdDurationMinutes: venue.holdDurationMinutes,
@@ -192,7 +180,7 @@ export async function getPublicAvailability(
     date: opts.date,
     minDate,
     maxDate,
-    durationMinutes: opts.durationMinutes,
+    slotDurationMinutes: SLOT_DURATION_MINUTES,
     serverNowIso: now.toISOString(),
     courts,
   };

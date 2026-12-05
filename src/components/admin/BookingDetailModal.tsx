@@ -1,7 +1,7 @@
 "use client";
 
 import { DateTime } from "luxon";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   CalendarClock,
@@ -20,9 +20,16 @@ import {
 import type {
   BookingReceiptSummary,
   BookingSummaryAdmin,
+  PublicAvailabilityResponse,
 } from "@/lib/booking/types";
+import { formatSlotStartLocal, mergeSlotStartsIntoRanges } from "@/lib/booking/slots";
 import { adminFetch, ClientApiError } from "@/lib/client/admin-api";
-import { formatClientTimeRange, formatClientVenueDate, formatClientVenueDateTime } from "@/lib/client/format";
+import {
+  formatBookingRangesList,
+  formatTotalHoursLabel,
+  formatClientVenueDate,
+  formatClientVenueDateTime,
+} from "@/lib/client/format";
 import { ReceiptLightboxModal, type ReceiptLightboxData } from "@/components/shared/ReceiptLightboxModal";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 
@@ -48,9 +55,6 @@ interface BookingDetailPayload {
 interface BookingDetailModalProps {
   bookingId: string;
   timezone: string;
-  slotIntervalMinutes: number;
-  minDurationMinutes: number;
-  maxDurationMinutes: number;
   courts: Array<{ id: string; name: string; isActive: boolean }>;
   serverNowIso: string;
   onClose: () => void;
@@ -60,9 +64,6 @@ interface BookingDetailModalProps {
 export function BookingDetailModal({
   bookingId,
   timezone,
-  slotIntervalMinutes,
-  minDurationMinutes,
-  maxDurationMinutes,
   courts,
   serverNowIso,
   onClose,
@@ -80,8 +81,11 @@ export function BookingDetailModal({
   const [reason, setReason] = useState("");
   const [reschedCourtId, setReschedCourtId] = useState("");
   const [reschedDate, setReschedDate] = useState("");
-  const [reschedTime, setReschedTime] = useState("10:00");
-  const [reschedDuration, setReschedDuration] = useState(60);
+  const [reschedSlots, setReschedSlots] = useState<string[]>([]);
+  const [reschedAvailability, setReschedAvailability] = useState<PublicAvailabilityResponse | null>(
+    null,
+  );
+  const [loadingReschedSlots, setLoadingReschedSlots] = useState(false);
   const [lightboxReceipt, setLightboxReceipt] = useState<ReceiptLightboxData | null>(null);
 
   const openReceiptLightbox = (
@@ -103,14 +107,12 @@ export function BookingDetailModal({
     (data: BookingDetailPayload) => {
       setDetail(data);
       const localStart = DateTime.fromISO(data.booking.startsAtIso, { zone: "utc" }).setZone(timezone);
-      const dur = Math.round(
-        (new Date(data.booking.endsAtIso).getTime() - new Date(data.booking.startsAtIso).getTime()) /
-          60_000,
+      const currentSlotLocals = data.booking.slotStartsIso.map((iso) =>
+        formatSlotStartLocal(iso, timezone),
       );
       setReschedCourtId(data.booking.courtId);
       setReschedDate(localStart.toISODate()!);
-      setReschedTime(localStart.toFormat("HH:mm"));
-      setReschedDuration(dur);
+      setReschedSlots(currentSlotLocals);
     },
     [timezone],
   );
@@ -151,6 +153,30 @@ export function BookingDetailModal({
       cancelled = true;
     };
   }, [bookingId, applyDetailPayload]);
+
+  useEffect(() => {
+    if (activeForm !== "reschedule" || !reschedDate) return;
+    let cancelled = false;
+    async function loadSlots() {
+      setLoadingReschedSlots(true);
+      try {
+        const res = await fetch(`/api/public/availability?date=${encodeURIComponent(reschedDate)}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) throw new Error("Failed to load slots");
+        const avail = (await res.json()) as PublicAvailabilityResponse;
+        if (!cancelled) setReschedAvailability(avail);
+      } catch {
+        if (!cancelled) setReschedAvailability(null);
+      } finally {
+        if (!cancelled) setLoadingReschedSlots(false);
+      }
+    }
+    void loadSlots();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeForm, reschedDate]);
 
   const runAction = async (label: string, path: string, body: unknown) => {
     setBusyAction(label);
@@ -194,8 +220,8 @@ export function BookingDetailModal({
   );
   const canCancelOrReschedule = Boolean(
     b &&
-      (b.status === "AWAITING_PAYMENT_PROOF" || b.status === "PENDING" || b.status === "CONFIRMED") &&
-      nowMs < startsMs,
+    (b.status === "AWAITING_PAYMENT_PROOF" || b.status === "PENDING" || b.status === "CONFIRMED") &&
+    nowMs < startsMs,
   );
   const canCheckIn = Boolean(b && b.status === "CONFIRMED" && !b.checkedInAtIso);
   const canUndoCheckIn = Boolean(b && b.status === "CONFIRMED" && b.checkedInAtIso);
@@ -204,15 +230,40 @@ export function BookingDetailModal({
   );
   const canComplete = Boolean(b && b.status === "CONFIRMED" && nowMs >= endsMs);
 
-  const durationOptions: number[] = [];
-  for (let d = minDurationMinutes; d <= maxDurationMinutes; d += slotIntervalMinutes) {
-    durationOptions.push(d);
-  }
+  const currentBookingSlotLocals = useMemo(
+    () => (b ? b.slotStartsIso.map((iso) => formatSlotStartLocal(iso, timezone)) : []),
+    [b, timezone],
+  );
 
-  const timeOptions: string[] = [];
-  for (let h = 6; h <= 21; h++) {
-    timeOptions.push(`${String(h).padStart(2, "0")}:00`);
-  }
+  const reschedCourtSlots = useMemo(() => {
+    if (!reschedAvailability) return [];
+    const court = reschedAvailability.courts.find((c) => c.court.id === reschedCourtId);
+    if (!court) return [];
+    const availNowMs = new Date(reschedAvailability.serverNowIso).getTime();
+    return court.slots.map((slot) => {
+      const isOwnCurrentSlot =
+        b !== undefined &&
+        reschedCourtId === b.courtId &&
+        currentBookingSlotLocals.includes(slot.slotLocal);
+      const isAdminEligible =
+        slot.available ||
+        (slot.reasonCode === "NOTICE_PERIOD" && new Date(slot.endIso).getTime() > availNowMs) ||
+        isOwnCurrentSlot;
+      return {
+        ...slot,
+        adminSelectable: isAdminEligible,
+      };
+    });
+  }, [reschedAvailability, reschedCourtId, b, currentBookingSlotLocals]);
+
+  const reschedSummaryRanges = useMemo(() => {
+    const slotMap = new Map(reschedCourtSlots.map((s) => [s.slotLocal, s.startIso]));
+    const startIsos = reschedSlots
+      .map((local) => slotMap.get(local))
+      .filter((iso): iso is string => Boolean(iso));
+    if (startIsos.length === 0) return [];
+    return formatBookingRangesList(mergeSlotStartsIntoRanges(startIsos), timezone);
+  }, [reschedCourtSlots, reschedSlots, timezone]);
 
   return (
     <div
@@ -305,9 +356,14 @@ export function BookingDetailModal({
                     </p>
                     <p className="font-bold text-[#001F49]">{b.courtName}</p>
                     <p>{formatClientVenueDate(b.startsAtIso, timezone)}</p>
-                    <p className="font-semibold">
-                      {formatClientTimeRange(b.startsAtIso, b.endsAtIso, timezone)} ({timezone})
-                    </p>
+                    <div className="space-y-0.5 font-semibold">
+                      {formatBookingRangesList(b.ranges, timezone).map((rangeLabel) => (
+                        <p key={rangeLabel}>
+                          {rangeLabel} ({timezone})
+                        </p>
+                      ))}
+                      <p className="text-xs text-slate-600">{formatTotalHoursLabel(b.totalHours)}</p>
+                    </div>
                     {b.expiresAtIso && (b.status === "AWAITING_PAYMENT_PROOF" || b.status === "PENDING") && (
                       <p className="text-xs font-semibold text-amber-800">
                         Hold expires: {formatClientVenueDateTime(b.expiresAtIso, timezone)}
@@ -385,11 +441,10 @@ export function BookingDetailModal({
                         <div className="rounded-xl border border-dashed border-[#DCE3EC] bg-slate-50 p-3.5 text-xs text-slate-600">
                           {b.anonymizedAtIso
                             ? "Payment receipt screenshot was permanently deleted by the customer data retention policy."
-                            : `No payment receipt uploaded yet.${
-                                b.status === "AWAITING_PAYMENT_PROOF"
-                                  ? " Waiting for the player to upload a screenshot (or staff can override below)."
-                                  : ""
-                              }`}
+                            : `No payment receipt uploaded yet.${b.status === "AWAITING_PAYMENT_PROOF"
+                              ? " Waiting for the player to upload a screenshot (or staff can override below)."
+                              : ""
+                            }`}
                         </div>
                       ) : (
                         <div className="rounded-xl border border-[#DCE3EC] bg-[#F8FAFC] p-3.5">
@@ -644,104 +699,99 @@ export function BookingDetailModal({
                     activeForm === "undo-checkin" ||
                     activeForm === "request-receipt" ||
                     activeForm === "override-confirm") && (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (activeForm === "override-confirm") {
-                          void runAction(activeForm, `/api/admin/bookings/${b.id}/confirm`, {
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (activeForm === "override-confirm") {
+                            void runAction(activeForm, `/api/admin/bookings/${b.id}/confirm`, {
+                              rowVersion: b.rowVersion,
+                              overrideReason: reason,
+                            });
+                            return;
+                          }
+                          const endpoint =
+                            activeForm === "decline"
+                              ? "decline"
+                              : activeForm === "cancel"
+                                ? "cancel"
+                                : activeForm === "request-receipt"
+                                  ? "request-receipt"
+                                  : "undo-check-in";
+                          void runAction(activeForm, `/api/admin/bookings/${b.id}/${endpoint}`, {
                             rowVersion: b.rowVersion,
-                            overrideReason: reason,
+                            reason,
                           });
-                          return;
-                        }
-                        const endpoint =
-                          activeForm === "decline"
-                            ? "decline"
+                        }}
+                        className="space-y-3 rounded-xl border border-[#DCE3EC] bg-slate-50 p-4"
+                      >
+                        <label htmlFor="dv-action-reason" className="block text-sm font-bold text-[#001F49]">
+                          {activeForm === "decline"
+                            ? "Player-visible decline reason"
                             : activeForm === "cancel"
-                              ? "cancel"
+                              ? "Cancellation reason"
                               : activeForm === "request-receipt"
-                                ? "request-receipt"
-                                : "undo-check-in";
-                        void runAction(activeForm, `/api/admin/bookings/${b.id}/${endpoint}`, {
-                          rowVersion: b.rowVersion,
-                          reason,
-                        });
-                      }}
-                      className="space-y-3 rounded-xl border border-[#DCE3EC] bg-slate-50 p-4"
-                    >
-                      <label htmlFor="dv-action-reason" className="block text-sm font-bold text-[#001F49]">
-                        {activeForm === "decline"
-                          ? "Player-visible decline reason"
-                          : activeForm === "cancel"
-                            ? "Cancellation reason"
-                            : activeForm === "request-receipt"
-                              ? "Player-visible reason for requesting a new receipt"
+                                ? "Player-visible reason for requesting a new receipt"
+                                : activeForm === "override-confirm"
+                                  ? "Audit reason to confirm booking"
+                                  : "Audit reason to revert check-in"}
+                        </label>
+                        <input
+                          id="dv-action-reason"
+                          type="text"
+                          required
+                          minLength={3}
+                          maxLength={300}
+                          value={reason}
+                          onChange={(e) => setReason(e.target.value)}
+                          placeholder={
+                            activeForm === "request-receipt"
+                              ? "e.g. Receipt image is cropped — please upload full GCash reference"
                               : activeForm === "override-confirm"
-                                ? "Audit override reason (confirming without uploaded receipt)"
-                                : "Audit reason to revert check-in"}
-                      </label>
-                      <input
-                        id="dv-action-reason"
-                        type="text"
-                        required
-                        minLength={3}
-                        maxLength={300}
-                        value={reason}
-                        onChange={(e) => setReason(e.target.value)}
-                        placeholder={
-                          activeForm === "request-receipt"
-                            ? "e.g. Receipt image is cropped — please upload full GCash reference"
-                            : activeForm === "override-confirm"
-                              ? "e.g. Paid in cash at front desk"
-                              : "Enter reason (at least 3 characters)"
-                        }
-                        className="min-h-[44px] w-full rounded-lg border border-[#DCE3EC] bg-white px-3 text-sm"
-                      />
-                      <div className="flex gap-2">
-                        <button
-                          type="submit"
-                          disabled={busyAction !== null}
-                          className={`inline-flex min-h-[44px] items-center rounded-xl px-4 text-sm font-bold text-white disabled:opacity-60 ${
-                            activeForm === "override-confirm"
+                                ? "e.g. Paid in cash at front desk"
+                                : "Enter reason (at least 3 characters)"
+                          }
+                          className="min-h-[44px] w-full rounded-lg border border-[#DCE3EC] bg-white px-3 text-sm"
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            type="submit"
+                            disabled={busyAction !== null}
+                            className={`inline-flex min-h-[44px] items-center rounded-xl px-4 text-sm font-bold text-white disabled:opacity-60 ${activeForm === "override-confirm"
                               ? "bg-[#00766B] hover:bg-[#005E55]"
                               : activeForm === "request-receipt"
                                 ? "bg-[#001F49] hover:bg-[#001533]"
                                 : "bg-rose-700 hover:bg-rose-800"
-                          }`}
-                        >
-                          {activeForm === "override-confirm"
-                            ? "Confirm with override"
-                            : activeForm === "request-receipt"
-                              ? "Request new receipt"
-                              : "Submit"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setActiveForm(null)}
-                          className="inline-flex min-h-[44px] items-center rounded-xl border border-[#DCE3EC] bg-white px-4 text-sm font-semibold text-slate-700"
-                        >
-                          Close
-                        </button>
-                      </div>
-                    </form>
-                  )}
+                              }`}
+                          >
+                            {activeForm === "override-confirm"
+                              ? "Confirm with override"
+                              : activeForm === "request-receipt"
+                                ? "Request new receipt"
+                                : "Submit"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setActiveForm(null)}
+                            className="inline-flex min-h-[44px] items-center rounded-xl border border-[#DCE3EC] bg-white px-4 text-sm font-semibold text-slate-700"
+                          >
+                            Close
+                          </button>
+                        </div>
+                      </form>
+                    )}
 
                   {activeForm === "reschedule" && (
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
-                        const dt = DateTime.fromISO(`${reschedDate}T${reschedTime}:00`, {
-                          zone: timezone,
-                        });
-                        if (!dt.isValid) {
-                          setError("Invalid reschedule date or time.");
+                        if (reschedSlots.length === 0) {
+                          setError("Select at least one time slot to reschedule.");
                           return;
                         }
                         void runAction("reschedule", `/api/admin/bookings/${b.id}/reschedule`, {
                           rowVersion: b.rowVersion,
                           courtId: reschedCourtId,
-                          startsAt: dt.toUTC().toISO(),
-                          durationMinutes: reschedDuration,
+                          slots: reschedSlots,
                           reason,
                         });
                       }}
@@ -756,7 +806,10 @@ export function BookingDetailModal({
                           <select
                             id="resched-court"
                             value={reschedCourtId}
-                            onChange={(e) => setReschedCourtId(e.target.value)}
+                            onChange={(e) => {
+                              setReschedCourtId(e.target.value);
+                              setReschedSlots([]);
+                            }}
                             className="mt-1 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] bg-white px-3 text-sm"
                           >
                             {courts
@@ -777,44 +830,66 @@ export function BookingDetailModal({
                             type="date"
                             required
                             value={reschedDate}
-                            onChange={(e) => setReschedDate(e.target.value)}
+                            onChange={(e) => {
+                              setReschedDate(e.target.value);
+                              setReschedSlots([]);
+                            }}
                             className="mt-1 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] bg-white px-3 text-sm"
                           />
                         </div>
-                        <div>
-                          <label htmlFor="resched-time" className="block text-xs font-semibold text-slate-700">
-                            Start time
-                          </label>
-                          <select
-                            id="resched-time"
-                            value={reschedTime}
-                            onChange={(e) => setReschedTime(e.target.value)}
-                            className="mt-1 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] bg-white px-3 text-sm"
+                      </div>
+                      <div>
+                        <p className="text-xs font-semibold text-slate-700">
+                          Available time slots (multi-select)
+                        </p>
+                        {loadingReschedSlots ? (
+                          <div className="mt-2 flex items-center gap-2 text-xs text-slate-600">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#00766B]" />
+                            <span>Loading time slots…</span>
+                          </div>
+                        ) : reschedCourtSlots.length === 0 ? (
+                          <p className="mt-1 text-xs text-slate-600">
+                            No operating hours available on this date.
+                          </p>
+                        ) : (
+                          <div
+                            className="mt-1.5 grid grid-cols-3 gap-1.5 sm:grid-cols-4"
+                            role="group"
+                            aria-label="Reschedule time slots"
                           >
-                            {timeOptions.map((t) => (
-                              <option key={t} value={t}>
-                                {t}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label htmlFor="resched-duration" className="block text-xs font-semibold text-slate-700">
-                            Duration
-                          </label>
-                          <select
-                            id="resched-duration"
-                            value={reschedDuration}
-                            onChange={(e) => setReschedDuration(Number(e.target.value))}
-                            className="mt-1 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] bg-white px-3 text-sm"
-                          >
-                            {durationOptions.map((d) => (
-                              <option key={d} value={d}>
-                                {d / 60} hour{d > 60 ? "s" : ""}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
+                            {reschedCourtSlots.map((slot) => {
+                              const isChosen = reschedSlots.includes(slot.slotLocal);
+                              return (
+                                <button
+                                  key={slot.slotLocal}
+                                  type="button"
+                                  disabled={!slot.adminSelectable}
+                                  aria-pressed={isChosen}
+                                  onClick={() => {
+                                    setReschedSlots((prev) =>
+                                      prev.includes(slot.slotLocal)
+                                        ? prev.filter((s) => s !== slot.slotLocal)
+                                        : [...prev, slot.slotLocal].sort(),
+                                    );
+                                  }}
+                                  className={`min-h-[40px] rounded-lg border px-2 text-xs font-semibold ${isChosen
+                                    ? "border-[#00766B] bg-[#00766B] text-white"
+                                    : slot.adminSelectable
+                                      ? "border-[#DCE3EC] bg-white text-[#001F49] hover:border-[#00A99A]"
+                                      : "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 line-through"
+                                    }`}
+                                >
+                                  {slot.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <p className="mt-1.5 text-xs font-medium text-[#001F49]">
+                          {reschedSummaryRanges.length > 0
+                            ? `${reschedSummaryRanges.join(", ")} • ${formatTotalHoursLabel(reschedSlots.length)}`
+                            : "Select at least one time slot"}
+                        </p>
                       </div>
                       <div>
                         <label htmlFor="resched-reason" className="block text-xs font-semibold text-slate-700">
@@ -835,8 +910,8 @@ export function BookingDetailModal({
                       <div className="flex gap-2">
                         <button
                           type="submit"
-                          disabled={busyAction !== null}
-                          className="inline-flex min-h-[44px] items-center rounded-xl bg-[#00766B] px-4 text-sm font-bold text-white hover:bg-[#005E55]"
+                          disabled={busyAction !== null || reschedSlots.length === 0}
+                          className="inline-flex min-h-[44px] items-center rounded-xl bg-[#00766B] px-4 text-sm font-bold text-white hover:bg-[#005E55] disabled:opacity-60"
                         >
                           Save reschedule
                         </button>

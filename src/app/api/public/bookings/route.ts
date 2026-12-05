@@ -1,12 +1,13 @@
 import type { NextRequest } from "next/server";
 import { PRD_DEFAULTS, getEnv } from "@/lib/config";
 import { getPool } from "@/lib/db";
-import { ConflictError, jsonNoStore, toApiErrorResponse } from "@/lib/errors";
+import { AppError, ConflictError, jsonNoStore, toApiErrorResponse } from "@/lib/errors";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { createGuestBookingRequest } from "@/lib/booking/service";
 import { getPublicAvailability } from "@/lib/booking/availability";
 import { getPrimaryVenue } from "@/lib/booking/policy";
-import { getVenueLocalDateStr } from "@/lib/time";
+import { parseSlotInputToUtc } from "@/lib/booking/slots";
+import { getServerNow, getVenueLocalDateStr } from "@/lib/time";
 import { createGuestBookingSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
@@ -41,14 +42,31 @@ export async function POST(req: NextRequest) {
       }
       return res;
     } catch (err) {
-      if (err instanceof ConflictError && err.code === "SLOT_UNAVAILABLE") {
+      if (
+        (err instanceof ConflictError && err.code === "SLOT_UNAVAILABLE") ||
+        (err instanceof AppError && err.code === "MAX_SLOTS_EXCEEDED")
+      ) {
         const venue = await getPrimaryVenue(pool);
-        const dateStr = getVenueLocalDateStr(new Date(parsed.startsAt), venue.timezone);
+        let dateStr = getVenueLocalDateStr(getServerNow(), venue.timezone);
+        if (parsed.slots[0]) {
+          try {
+            dateStr = parseSlotInputToUtc(parsed.slots[0], venue.timezone).localDate;
+          } catch {
+            // fallback to todayLocal
+          }
+        }
         const freshAvailability = await getPublicAvailability(pool, {
           date: dateStr,
-          durationMinutes: parsed.durationMinutes,
+          venueOverride: venue,
         });
-        throw new ConflictError("SLOT_UNAVAILABLE", err.message, { freshAvailability });
+        const existingDetails =
+          err.details && typeof err.details === "object"
+            ? (err.details as Record<string, unknown>)
+            : {};
+        throw new AppError(err.status, err.code, err.message, {
+          ...existingDetails,
+          freshAvailability,
+        });
       }
       throw err;
     }

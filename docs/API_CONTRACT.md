@@ -26,14 +26,14 @@ Returns public venue configuration, timezone (`Asia/Manila`), booking window dat
 ### `GET /api/public/venue/payment-qr`
 Streams the active venue payment QR image (`custom` PostgreSQL `BYTEA` image or fallback `/gcash-reference.jpeg`) with `X-Content-Type-Options: nosniff`.
 
-### `GET /api/public/availability?date=YYYY-MM-DD&durationMinutes=60&courtId=<optional-uuid>`
-Calculates live court slot availability from active courts, weekly hours, special closures, dated blocks, confirmed allocations, **unexpired** awaiting-receipt holds, and pending holds. Never returns customer names, emails, phones, or references.
+### `GET /api/public/availability?date=YYYY-MM-DD&courtId=<optional-uuid>`
+Calculates live 1-hour court slot availability from active courts, weekly hours, special closures, dated blocks, confirmed allocations, **unexpired** awaiting-receipt holds, and pending holds, along with `venue.maxSlotsPerBooking` (`number | null`). Never returns customer names, emails, phones, or references.
 
 ### `POST /api/public/bookings`
 - **Headers:** `Idempotency-Key: <8..128 chars>` (required)
-- **Body:** `{ courtId, startsAt (ISO UTC), durationMinutes, customerName, customerEmail, customerPhone }`
-- **Behavior:** Serializes idempotency key, locks court, expires due holds, re-validates policy, inserts `AWAITING_PAYMENT_PROOF` booking (`expires_at` hold capped at start) + active `BOOKING` allocation + hashed private token + audit event + `BOOKING_SUBMITTED` outbox event atomically. Sets `dv_booking_token` `HttpOnly` cookie.
-- **Responses:** `201` (new booking), `200` (idempotent replay), `409 SLOT_UNAVAILABLE` (includes `details.freshAvailability`), `409 IDEMPOTENCY_PAYLOAD_MISMATCH`.
+- **Body:** `{ courtId, slots: string[] (e.g. ["2026-12-04T14:00", "2026-12-04T17:00"]), customerName, customerEmail, customerPhone }`
+- **Behavior:** Serializes idempotency key, locks court, expires due holds, re-validates policy (`maxSlotsPerBooking`, operating hours, notice period, same-date, no duplicates), inserts `AWAITING_PAYMENT_PROOF` booking (`slot_starts`, `expires_at` hold capped at earliest slot start) + active 1-hour `BOOKING` allocations per slot + hashed private token + audit event + `BOOKING_SUBMITTED` outbox event atomically. Sets `dv_booking_token` `HttpOnly` cookie.
+- **Responses:** `201` (new booking), `200` (idempotent replay), `400 MAX_SLOTS_EXCEEDED` (includes `details.maxSlotsPerBooking` + `freshAvailability`), `409 SLOT_UNAVAILABLE` (includes `details.failedSlots` + `details.freshAvailability`), `409 IDEMPOTENCY_PAYLOAD_MISMATCH`.
 
 ### `POST /api/public/bookings/session`
 Exchanges `{ token }` (extracted client-side from `/booking/access#<token>`) for a booking-scoped `HttpOnly` cookie `dv_booking_token`. Returns neutral `404 BOOKING_NOT_FOUND` if invalid, expired, or revoked.
@@ -63,14 +63,14 @@ All endpoints under `/api/admin/*` (except `POST /api/admin/auth/login`) require
 - `GET /api/admin/auth/me` — returns active admin identity and CSRF token.
 - `GET /api/admin/overview` — returns operational metrics, outbox backlog age, and worker heartbeats.
 - `GET /api/admin/bookings?date=YYYY-MM-DD&view=day|week&status=ALL&courtId=&search=` — returns calendar items, blocks, pending queue (nearest expiry first), and DB-accurate KPIs.
-- `POST /api/admin/bookings` — creates an immediate `CONFIRMED` manual/walk-in booking.
+- `POST /api/admin/bookings` — creates an immediate `CONFIRMED` manual/walk-in booking with `{ courtId, slots, customerName, customerEmail, customerPhone }`.
 - `GET /api/admin/bookings/:id` — returns booking details, customer contact, uploaded `receipts` history, notifications, and audit history.
 - `GET /api/admin/bookings/:id/receipt?receiptId=<optional-uuid>` — streams private receipt screenshot for admin review (`Cache-Control: no-store, private`, `X-Content-Type-Options: nosniff`).
 - `POST /api/admin/bookings/:id/confirm` — `{ rowVersion, overrideReason? }` -> confirms `PENDING` booking, or confirms unexpired `AWAITING_PAYMENT_PROOF` booking when `overrideReason` is provided (`BOOKING_CONFIRMED_WITHOUT_RECEIPT`).
 - `POST /api/admin/bookings/:id/request-receipt` — `{ rowVersion, reason }` -> bounces `PENDING` booking back to `AWAITING_PAYMENT_PROOF` with a fresh hold deadline, keeps allocation active, and emails player (`RECEIPT_REUPLOAD_REQUESTED`).
 - `POST /api/admin/bookings/:id/decline` — `{ rowVersion, reason }` -> declines `AWAITING_PAYMENT_PROOF` or `PENDING` booking and releases hold.
 - `POST /api/admin/bookings/:id/cancel` — `{ rowVersion, reason }` -> cancels `AWAITING_PAYMENT_PROOF`, `PENDING`, or `CONFIRMED` booking before start and releases allocation.
-- `POST /api/admin/bookings/:id/reschedule` — `{ rowVersion, courtId, startsAt, durationMinutes, reason }` -> atomically moves allocation (preserving old on failure; caps pending expiry at new start).
+- `POST /api/admin/bookings/:id/reschedule` — `{ rowVersion, courtId, slots, reason }` -> atomically moves all 1-hour slot allocations (preserving old on failure; caps pending expiry at earliest new slot start).
 - `POST /api/admin/bookings/:id/check-in` — `{ rowVersion }` -> records `checked_in_at` on `CONFIRMED` booking.
 - `POST /api/admin/bookings/:id/undo-check-in` — `{ rowVersion, reason }` -> audited correction clearing `checked_in_at`.
 - `POST /api/admin/bookings/:id/complete` — `{ rowVersion }` -> marks `CONFIRMED` booking `COMPLETED` after `endsAt`.

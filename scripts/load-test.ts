@@ -109,7 +109,7 @@ async function main() {
           const dateStr = tomorrowManila.plus({ days: dayOffset }).toISODate()!;
           const t0 = performance.now();
           const res = await fetch(
-            `${baseUrl}/api/public/availability?date=${dateStr}&durationMinutes=60`,
+            `${baseUrl}/api/public/availability?date=${dateStr}`,
             { headers: { "X-Forwarded-For": clientIp } },
           );
           const dt = performance.now() - t0;
@@ -137,8 +137,7 @@ async function main() {
             },
             body: JSON.stringify({
               courtId,
-              startsAt: startUtc,
-              durationMinutes: 60,
+              slots: [startUtc],
               customerName: `Load Player ${workerId}`,
               customerEmail: `load${workerId}@example.test`,
               customerPhone: `+63917${String(1000000 + workerId).slice(0, 7)}`,

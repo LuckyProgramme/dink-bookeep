@@ -17,6 +17,7 @@ interface ExpiredBookingRow {
   status: BookingStatus;
   starts_at: Date;
   ends_at: Date;
+  slot_starts: Date[];
   expires_at: Date;
   row_version: number;
 }
@@ -47,6 +48,7 @@ export async function expireDuePendingBookingsForCourts(
        b.status,
        b.starts_at,
        b.ends_at,
+       b.slot_starts,
        b.expires_at,
        b.row_version
      FROM bookings b
@@ -105,6 +107,7 @@ export async function expireDuePendingBookingsForCourts(
       timezone: row.timezone,
       startsAtIso: row.starts_at.toISOString(),
       endsAtIso: row.ends_at.toISOString(),
+      slotStartsIso: row.slot_starts.map((d) => d.toISOString()),
       customerName: row.customer_name,
     };
 

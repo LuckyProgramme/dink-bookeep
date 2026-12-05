@@ -1,18 +1,25 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  Eye,
   Loader2,
   MailWarning,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
+import {
+  buildCompressedAuditRows,
+  groupNotificationsByBooking,
+  type AuditListItem,
+  type AuditScopeFilter,
+  type OutboxListItem,
+} from "@/lib/booking/overview-grouping";
 import type {
-  NotificationEventType,
   NotificationStatus,
   RetentionStatusSummary,
   RetentionSweepResult,
@@ -20,6 +27,10 @@ import type {
 } from "@/lib/booking/types";
 import { adminFetch } from "@/lib/client/admin-api";
 import { formatClientVenueDateTime } from "@/lib/client/format";
+import {
+  TransactionOverviewModal,
+  type TransactionFocusSection,
+} from "./TransactionOverviewModal";
 
 export interface OverviewInitialData {
   overview: {
@@ -44,77 +55,90 @@ export interface OverviewInitialData {
       status: string;
     }>;
   };
-  notifications: Array<{
-    id: string;
-    bookingId: string;
-    reference: string;
-    eventType: NotificationEventType;
-    recipientEmail: string;
-    subject: string;
-    status: NotificationStatus;
-    attempts: number;
-    maxAttempts: number;
-    lastError: string | null;
-    sentAtIso: string | null;
-    createdAtIso: string;
-  }>;
-  auditEvents: Array<{
-    id: string;
-    occurredAtIso: string;
-    actorType: string;
-    actorLabel: string;
-    entityType: string;
-    reference: string | null;
-    action: string;
-    reason: string | null;
-  }>;
+  notifications: OutboxListItem[];
+  auditEvents: AuditListItem[];
+}
+
+function StatusSummaryBadge({
+  status,
+  label,
+}: {
+  status: NotificationStatus;
+  label: string;
+}) {
+  const cls =
+    status === "SENT"
+      ? "bg-[#E6F7F5] text-[#005E55]"
+      : status === "FAILED"
+        ? "bg-rose-100 text-rose-900"
+        : status === "SUPPRESSED"
+          ? "bg-slate-100 text-slate-700"
+          : "bg-amber-100 text-amber-900";
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-bold ${cls}`}>
+      {status === "SENT" && <CheckCircle2 className="h-3 w-3" aria-hidden="true" />}
+      <span>{label}</span>
+    </span>
+  );
 }
 
 export function OverviewWorkspace({ initialData }: { initialData: OverviewInitialData }) {
   const [data, setData] = useState<OverviewInitialData>(initialData);
   const [notifFilter, setNotifFilter] = useState("ALL");
+  const [notifSearch, setNotifSearch] = useState("");
   const [auditSearch, setAuditSearch] = useState("");
+  const [auditScope, setAuditScope] = useState<AuditScopeFilter>("ALL");
   const [loading, setLoading] = useState(false);
-  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [retryingBookingId, setRetryingBookingId] = useState<string | null>(null);
   const [runningRetention, setRunningRetention] = useState(false);
   const [retentionNotice, setRetentionNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [selectedTransaction, setSelectedTransaction] = useState<{
+    bookingId: string;
+    focusSection: TransactionFocusSection;
+  } | null>(null);
 
   const tz = data.overview.venue.timezone;
 
-  const refreshAll = useCallback(async (nextFilter = notifFilter) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [overview, notifRes, auditRes] = await Promise.all([
-        adminFetch<OverviewInitialData["overview"]>("/api/admin/overview"),
-        adminFetch<{ notifications: OverviewInitialData["notifications"] }>(
-          `/api/admin/notifications?status=${encodeURIComponent(nextFilter)}`,
-        ),
-        adminFetch<{ events: OverviewInitialData["auditEvents"] }>("/api/admin/audit?limit=100"),
-      ]);
-      setData({
-        overview,
-        notifications: notifRes.notifications,
-        auditEvents: auditRes.events,
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to refresh overview.");
-    } finally {
-      setLoading(false);
-    }
-  }, [notifFilter]);
+  const refreshAll = useCallback(
+    async (nextFilter = notifFilter) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const [overview, notifRes, auditRes] = await Promise.all([
+          adminFetch<OverviewInitialData["overview"]>("/api/admin/overview"),
+          adminFetch<{ notifications: OverviewInitialData["notifications"] }>(
+            `/api/admin/notifications?status=${encodeURIComponent(nextFilter)}`,
+          ),
+          adminFetch<{ events: OverviewInitialData["auditEvents"] }>("/api/admin/audit?limit=250"),
+        ]);
+        setData({
+          overview,
+          notifications: notifRes.notifications,
+          auditEvents: auditRes.events,
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to refresh overview.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [notifFilter],
+  );
 
-  const handleRetryNotification = async (id: string) => {
-    setRetryingId(id);
+  const handleRetryGroupFailed = async (bookingId: string, retryIds: string[]) => {
+    if (retryIds.length === 0) return;
+    setRetryingBookingId(bookingId);
     setError(null);
     try {
-      await adminFetch(`/api/admin/notifications/${id}/retry`, { method: "POST" });
+      for (const id of retryIds) {
+        await adminFetch(`/api/admin/notifications/${id}/retry`, { method: "POST" });
+      }
       await refreshAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to queue notification retry.");
     } finally {
-      setRetryingId(null);
+      setRetryingBookingId(null);
     }
   };
 
@@ -138,16 +162,15 @@ export function OverviewWorkspace({ initialData }: { initialData: OverviewInitia
     }
   };
 
-  const filteredAudit = data.auditEvents.filter((ev) => {
-    if (!auditSearch.trim()) return true;
-    const q = auditSearch.toLowerCase();
-    return (
-      ev.action.toLowerCase().includes(q) ||
-      ev.actorLabel.toLowerCase().includes(q) ||
-      (ev.reference ?? "").toLowerCase().includes(q) ||
-      (ev.reason ?? "").toLowerCase().includes(q)
-    );
-  });
+  const groupedNotifications = useMemo(
+    () => groupNotificationsByBooking(data.notifications, notifSearch),
+    [data.notifications, notifSearch],
+  );
+
+  const compressedAuditRows = useMemo(
+    () => buildCompressedAuditRows(data.auditEvents, auditScope, auditSearch),
+    [data.auditEvents, auditScope, auditSearch],
+  );
 
   const workerMissingOrStale =
     data.overview.workers.length === 0 || data.overview.workers.some((w) => w.stale);
@@ -317,31 +340,42 @@ export function OverviewWorkspace({ initialData }: { initialData: OverviewInitia
         </div>
       </section>
 
-      {/* Email Notification Outbox */}
+      {/* Email Notification Outbox (Compressed per Reference) */}
       <section className="rounded-2xl border border-[#DCE3EC] bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-extrabold text-[#001F49]">Notification Outbox</h2>
             <p className="text-xs text-slate-600">
-              Durable email delivery records with bounded retries and admin retry action.
+              Compressed per booking reference. Select any reference to inspect all email attempts
+              and the full transaction timeline.
             </p>
           </div>
-          <select
-            aria-label="Filter notifications by status"
-            value={notifFilter}
-            onChange={(e) => {
-              setNotifFilter(e.target.value);
-              void refreshAll(e.target.value);
-            }}
-            className="min-h-[44px] rounded-xl border border-[#DCE3EC] bg-white px-3 text-sm font-medium text-[#001F49]"
-          >
-            <option value="ALL">All statuses</option>
-            <option value="FAILED">Failed</option>
-            <option value="RETRYING">Retrying</option>
-            <option value="PENDING">Pending</option>
-            <option value="SENT">Sent</option>
-            <option value="SUPPRESSED">Suppressed</option>
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              aria-label="Search notifications by reference or email"
+              value={notifSearch}
+              onChange={(e) => setNotifSearch(e.target.value)}
+              placeholder="Search ref or email..."
+              className="min-h-[44px] w-full rounded-xl border border-[#DCE3EC] px-3 text-sm sm:w-56"
+            />
+            <select
+              aria-label="Filter notifications by status"
+              value={notifFilter}
+              onChange={(e) => {
+                setNotifFilter(e.target.value);
+                void refreshAll(e.target.value);
+              }}
+              className="min-h-[44px] rounded-xl border border-[#DCE3EC] bg-white px-3 text-sm font-medium text-[#001F49]"
+            >
+              <option value="ALL">All statuses</option>
+              <option value="FAILED">Failed</option>
+              <option value="RETRYING">Retrying</option>
+              <option value="PENDING">Pending</option>
+              <option value="SENT">Sent</option>
+              <option value="SUPPRESSED">Suppressed</option>
+            </select>
+          </div>
         </div>
 
         <div className="mt-4 overflow-x-auto">
@@ -349,122 +383,333 @@ export function OverviewWorkspace({ initialData }: { initialData: OverviewInitia
             <thead>
               <tr className="border-b border-[#DCE3EC] bg-[#F8FAFC] text-[#001F49]">
                 <th className="px-3 py-2.5 font-bold">Ref</th>
-                <th className="px-3 py-2.5 font-bold">Event</th>
+                <th className="px-3 py-2.5 font-bold">Latest Event</th>
                 <th className="px-3 py-2.5 font-bold">Recipient</th>
-                <th className="px-3 py-2.5 font-bold">Status</th>
-                <th className="px-3 py-2.5 font-bold">Attempts</th>
-                <th className="px-3 py-2.5 font-bold">Details / Error</th>
+                <th className="px-3 py-2.5 font-bold">Status Summary</th>
+                <th className="px-3 py-2.5 font-bold">Latest Details / Error</th>
                 <th className="px-3 py-2.5 font-bold">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E2E8F0]">
-              {data.notifications.length === 0 ? (
+              {groupedNotifications.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
+                  <td colSpan={6} className="px-3 py-6 text-center text-slate-500">
                     No notification events found for this filter.
                   </td>
                 </tr>
               ) : (
-                data.notifications.map((n) => (
-                  <tr key={n.id}>
-                    <td className="px-3 py-2.5 font-mono font-bold text-[#001F49]">{n.reference}</td>
-                    <td className="px-3 py-2.5 font-semibold">{n.eventType}</td>
-                    <td className="px-3 py-2.5 text-slate-700">{n.recipientEmail}</td>
-                    <td className="px-3 py-2.5">
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-bold ${
-                          n.status === "SENT"
-                            ? "bg-[#E6F7F5] text-[#005E55]"
-                            : n.status === "FAILED"
-                              ? "bg-rose-100 text-rose-900"
-                              : n.status === "SUPPRESSED"
-                                ? "bg-slate-100 text-slate-700"
-                                : "bg-amber-100 text-amber-900"
-                        }`}
-                      >
-                        {n.status === "SENT" && <CheckCircle2 className="h-3 w-3" />}
-                        <span>{n.status}</span>
-                      </span>
-                    </td>
-                    <td className="px-3 py-2.5">
-                      {n.attempts}/{n.maxAttempts}
-                    </td>
-                    <td className="max-w-xs px-3 py-2.5 text-slate-600">
-                      {n.lastError
-                        ? n.lastError
-                        : n.sentAtIso
-                          ? `Sent ${formatClientVenueDateTime(n.sentAtIso, tz)}`
-                          : `Queued ${formatClientVenueDateTime(n.createdAtIso, tz)}`}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      {(n.status === "FAILED" || n.status === "RETRYING") && (
-                        <button
-                          type="button"
-                          disabled={retryingId === n.id}
-                          onClick={() => void handleRetryNotification(n.id)}
-                          className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-[#00766B] px-3 font-bold text-white hover:bg-[#005E55] disabled:opacity-60"
-                        >
-                          {retryingId === n.id && <Loader2 className="h-3 w-3 animate-spin" />}
-                          <span>Retry</span>
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                groupedNotifications.map((group) => {
+                  const statusSummaryParts: Array<{
+                    status: NotificationStatus;
+                    label: string;
+                  }> = [];
+                  if (group.statusCounts.FAILED > 0) {
+                    statusSummaryParts.push({
+                      status: "FAILED",
+                      label: `${group.statusCounts.FAILED} FAILED`,
+                    });
+                  }
+                  if (group.statusCounts.RETRYING > 0) {
+                    statusSummaryParts.push({
+                      status: "RETRYING",
+                      label: `${group.statusCounts.RETRYING} RETRYING`,
+                    });
+                  }
+                  if (group.statusCounts.PENDING > 0) {
+                    statusSummaryParts.push({
+                      status: "PENDING",
+                      label: `${group.statusCounts.PENDING} PENDING`,
+                    });
+                  }
+                  if (group.statusCounts.SENT > 0) {
+                    statusSummaryParts.push({
+                      status: "SENT",
+                      label:
+                        group.totalCount === group.statusCounts.SENT
+                          ? "SENT"
+                          : `${group.statusCounts.SENT} SENT`,
+                    });
+                  }
+                  if (group.statusCounts.SUPPRESSED > 0) {
+                    statusSummaryParts.push({
+                      status: "SUPPRESSED",
+                      label:
+                        group.totalCount === group.statusCounts.SUPPRESSED
+                          ? "SUPPRESSED"
+                          : `${group.statusCounts.SUPPRESSED} SUPPRESSED`,
+                    });
+                  }
+
+                  const detailText = group.latestFailureError
+                    ? group.latestFailureError
+                    : group.latestEvent.lastError
+                      ? group.latestEvent.lastError
+                      : group.latestEvent.sentAtIso
+                        ? `Sent ${formatClientVenueDateTime(group.latestEvent.sentAtIso, tz)}`
+                        : `Queued ${formatClientVenueDateTime(group.latestEvent.createdAtIso, tz)}`;
+
+                  return (
+                    <tr
+                      key={group.bookingId}
+                      onClick={() =>
+                        setSelectedTransaction({
+                          bookingId: group.bookingId,
+                          focusSection: "notifications",
+                        })
+                      }
+                      className="cursor-pointer transition hover:bg-[#F8FAFC]"
+                    >
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <span className="font-mono font-bold text-[#001F49]">
+                          {group.reference}
+                        </span>
+                        <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                          {group.totalCount} {group.totalCount === 1 ? "email" : "emails"}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span className="font-semibold text-[#001F49]">
+                          {group.latestEvent.eventType}
+                        </span>
+                        {group.totalCount > 1 && (
+                          <span className="ml-1.5 text-[11px] text-slate-500">
+                            +{group.totalCount - 1} earlier
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-slate-700">
+                        <span>{group.primaryRecipient}</span>
+                        {group.hasStaffRecipient && (
+                          <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                            + staff
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {statusSummaryParts.map((part) => (
+                            <StatusSummaryBadge
+                              key={part.status}
+                              status={part.status}
+                              label={part.label}
+                            />
+                          ))}
+                        </div>
+                      </td>
+                      <td className="max-w-xs truncate px-3 py-2.5 text-slate-600" title={detailText}>
+                        {detailText}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {group.retryableIds.length > 0 && (
+                            <button
+                              type="button"
+                              disabled={retryingBookingId === group.bookingId}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleRetryGroupFailed(group.bookingId, group.retryableIds);
+                              }}
+                              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#00766B] px-2.5 font-bold text-white hover:bg-[#005E55] disabled:opacity-60"
+                            >
+                              {retryingBookingId === group.bookingId && (
+                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                              )}
+                              <span>Retry failed</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedTransaction({
+                                bookingId: group.bookingId,
+                                focusSection: "notifications",
+                              });
+                            }}
+                            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#DCE3EC] bg-white px-2.5 font-bold text-[#001F49] hover:border-[#00766B] hover:text-[#00766B]"
+                          >
+                            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>View transaction</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </section>
 
-      {/* Append-Only Audit History */}
+      {/* Append-Only Audit History (Compressed per Booking Reference + Individual System Rows) */}
       <section className="rounded-2xl border border-[#DCE3EC] bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-extrabold text-[#001F49]">Append-only Audit History</h2>
             <p className="text-xs text-slate-600">
-              Immutable record of booking, configuration, and authentication events.
+              Booking events are compressed per reference. Select any booking reference to view its
+              complete transaction timeline.
             </p>
           </div>
-          <input
-            type="search"
-            aria-label="Filter audit events"
-            value={auditSearch}
-            onChange={(e) => setAuditSearch(e.target.value)}
-            placeholder="Filter by action, ref, actor..."
-            className="min-h-[44px] w-full rounded-xl border border-[#DCE3EC] px-3 text-sm sm:w-64"
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="inline-flex rounded-xl border border-[#DCE3EC] p-0.5"
+              role="group"
+              aria-label="Filter audit scope"
+            >
+              {(
+                [
+                  { key: "ALL", label: "All" },
+                  { key: "BOOKINGS", label: "Bookings" },
+                  { key: "SYSTEM", label: "System & Config" },
+                ] as const
+              ).map((tab) => {
+                const active = auditScope === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setAuditScope(tab.key)}
+                    className={`min-h-[38px] rounded-lg px-3 text-xs font-bold transition ${
+                      active ? "bg-[#00766B] text-white" : "text-[#001F49] hover:bg-slate-50"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+            <input
+              type="search"
+              aria-label="Filter audit events"
+              value={auditSearch}
+              onChange={(e) => setAuditSearch(e.target.value)}
+              placeholder="Filter by action, ref, actor..."
+              className="min-h-[44px] w-full rounded-xl border border-[#DCE3EC] px-3 text-sm sm:w-64"
+            />
+          </div>
         </div>
 
         <div className="mt-4 overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-[#DCE3EC] bg-[#F8FAFC] text-[#001F49]">
-                <th className="px-3 py-2.5 font-bold">Time ({tz})</th>
-                <th className="px-3 py-2.5 font-bold">Actor</th>
+                <th className="px-3 py-2.5 font-bold">Ref / Scope</th>
+                <th className="px-3 py-2.5 font-bold">Latest Time ({tz})</th>
+                <th className="px-3 py-2.5 font-bold">Latest Actor</th>
+                <th className="px-3 py-2.5 font-bold">Latest Action &amp; Movement</th>
+                <th className="px-3 py-2.5 font-bold">Latest Reason</th>
                 <th className="px-3 py-2.5 font-bold">Action</th>
-                <th className="px-3 py-2.5 font-bold">Ref</th>
-                <th className="px-3 py-2.5 font-bold">Reason</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E2E8F0]">
-              {filteredAudit.map((ev) => (
-                <tr key={ev.id}>
-                  <td className="whitespace-nowrap px-3 py-2 text-slate-600">
-                    {formatClientVenueDateTime(ev.occurredAtIso, tz)}
+              {compressedAuditRows.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-3 py-6 text-center text-slate-500">
+                    No audit events found for this filter.
                   </td>
-                  <td className="px-3 py-2 font-medium text-[#001F49]">
-                    {ev.actorLabel} ({ev.actorType})
-                  </td>
-                  <td className="px-3 py-2 font-mono font-bold text-[#001F49]">{ev.action}</td>
-                  <td className="px-3 py-2 font-mono">{ev.reference ?? "—"}</td>
-                  <td className="px-3 py-2 text-slate-700">{ev.reason ?? "—"}</td>
                 </tr>
-              ))}
+              ) : (
+                compressedAuditRows.map((row) => {
+                  if (row.kind === "SYSTEM_EVENT") {
+                    return (
+                      <tr key={row.key}>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                            System
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">
+                          {formatClientVenueDateTime(row.occurredAtIso, tz)}
+                        </td>
+                        <td className="px-3 py-2.5 font-medium text-[#001F49]">
+                          {row.actorLabel} ({row.actorType})
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span className="font-mono font-bold text-[#001F49]">{row.action}</span>
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-700">{row.reason ?? "—"}</td>
+                        <td className="px-3 py-2.5 text-slate-400">—</td>
+                      </tr>
+                    );
+                  }
+
+                  const trailPreview = row.chronologicalActions.join(" → ");
+                  return (
+                    <tr
+                      key={row.key}
+                      onClick={() =>
+                        setSelectedTransaction({
+                          bookingId: row.bookingId,
+                          focusSection: "audit",
+                        })
+                      }
+                      className="cursor-pointer transition hover:bg-[#F8FAFC]"
+                    >
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <span className="font-mono font-bold text-[#001F49]">{row.reference}</span>
+                        <span className="ml-2 rounded-full bg-[#E6F7F5] px-2 py-0.5 text-[11px] font-semibold text-[#005E55]">
+                          {row.eventCount} {row.eventCount === 1 ? "event" : "events"}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">
+                        {formatClientVenueDateTime(row.latestOccurredAtIso, tz)}
+                      </td>
+                      <td className="px-3 py-2.5 font-medium text-[#001F49]">
+                        {row.latestActorLabel} ({row.latestActorType})
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="font-mono font-bold text-[#001F49]">
+                          {row.latestAction}
+                        </div>
+                        {row.chronologicalActions.length > 1 && (
+                          <div
+                            className="mt-0.5 max-w-md truncate font-mono text-[11px] text-slate-500"
+                            title={trailPreview}
+                          >
+                            {trailPreview}
+                          </div>
+                        )}
+                      </td>
+                      <td className="max-w-xs truncate px-3 py-2.5 text-slate-700">
+                        {row.latestReason ?? "—"}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedTransaction({
+                              bookingId: row.bookingId,
+                              focusSection: "audit",
+                            });
+                          }}
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#DCE3EC] bg-white px-2.5 font-bold text-[#001F49] hover:border-[#00766B] hover:text-[#00766B]"
+                        >
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>View transaction</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>
       </section>
+
+      {selectedTransaction && (
+        <TransactionOverviewModal
+          bookingId={selectedTransaction.bookingId}
+          timezone={tz}
+          focusSection={selectedTransaction.focusSection}
+          onClose={() => setSelectedTransaction(null)}
+          onMutated={() => void refreshAll()}
+        />
+      )}
     </div>
   );
 }

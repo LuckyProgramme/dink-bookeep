@@ -107,7 +107,7 @@ async function seedLoadFixture() {
       const inserted = await client.query<{ id: string; court_id: string; starts_at: Date; ends_at: Date; status: string }>(
         `INSERT INTO bookings (
            venue_id, court_id, reference, customer_name, customer_email, customer_phone,
-           starts_at, ends_at, status, source, expires_at, decided_by_admin_id, decided_at, policy_version
+           starts_at, ends_at, slot_starts, status, source, expires_at, decided_by_admin_id, decided_at, policy_version
          ) VALUES ${placeholders.join(", ")}
          RETURNING id, court_id, starts_at, ends_at, status`,
         values,
@@ -165,7 +165,7 @@ async function seedLoadFixture() {
           const ref = `DV-${String(seq++).padStart(5, "0")}`;
 
           placeholders.push(
-            `($${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, 'GUEST_WEB', $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, 1)`,
+            `($${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, 'GUEST_WEB', $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, 1)`,
           );
           values.push(
             venueId,
@@ -176,6 +176,7 @@ async function seedLoadFixture() {
             `+63917${String(1000000 + (seq % 8999999))}`,
             startsAt,
             endsAt,
+            [startsAt],
             status,
             expiresAt,
             status === "CONFIRMED" ? adminId : null,

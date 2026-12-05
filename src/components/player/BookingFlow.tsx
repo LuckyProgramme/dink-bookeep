@@ -17,9 +17,11 @@ import {
 import type { PublicAvailabilityResponse } from "@/lib/booking/types";
 import {
   addDaysLocal,
-  formatClientTimeRange,
+  formatBookingRangesList,
   formatClientVenueShortDate,
+  formatTotalHoursLabel,
   listDateRange,
+  mergeSlotStartsIntoRanges,
 } from "@/lib/client/format";
 
 interface BookingFlowProps {
@@ -37,11 +39,10 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
   const router = useRouter();
   const [availability, setAvailability] = useState<PublicAvailabilityResponse>(initialAvailability);
   const [selectedDate, setSelectedDate] = useState<string>(initialAvailability.date);
-  const [durationMinutes, setDurationMinutes] = useState<number>(initialAvailability.durationMinutes);
   const [selectedCourtId, setSelectedCourtId] = useState<string>(
     initialAvailability.courts[0]?.court.id ?? "",
   );
-  const [selectedStartIso, setSelectedStartIso] = useState<string>("");
+  const [selectedSlots, setSelectedSlots] = useState<string[]>([]);
 
   const [customerName, setCustomerName] = useState("");
   const [customerEmail, setCustomerEmail] = useState("");
@@ -100,7 +101,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
   }, [allDates, dateWindowOffset]);
 
   const fetchAvailability = useCallback(
-    async (targetDate: string, targetDuration: number) => {
+    async (targetDate: string) => {
       fetchAbortRef.current?.abort();
       const controller = new AbortController();
       fetchAbortRef.current = controller;
@@ -108,10 +109,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
       setLoadingAvailability(true);
       setLoadError(null);
       try {
-        const params = new URLSearchParams({
-          date: targetDate,
-          durationMinutes: String(targetDuration),
-        });
+        const params = new URLSearchParams({ date: targetDate });
         const res = await fetch(`/api/public/availability?${params.toString()}`, {
           cache: "no-store",
           signal: controller.signal,
@@ -123,17 +121,23 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
         const next = data as PublicAvailabilityResponse;
         lastFetchedAtRef.current = Date.now();
         setAvailability(next);
-        setSelectedCourtId((prev) =>
-          next.courts.some((c) => c.court.id === prev)
-            ? prev
-            : (next.courts[0]?.court.id ?? ""),
-        );
-        // Clear selected start if no longer available
-        setSelectedStartIso((prevStart) => {
-          if (!prevStart) return "";
-          const activeCourt = next.courts.find((c) => c.court.id === selectedCourtId) ?? next.courts[0];
-          const match = activeCourt?.slots.find((s) => s.startIso === prevStart && s.available);
-          return match ? prevStart : "";
+        const resolvedCourtId = next.courts.some((c) => c.court.id === selectedCourtId)
+          ? selectedCourtId
+          : (next.courts[0]?.court.id ?? "");
+        setSelectedCourtId(resolvedCourtId);
+        // Drop any selected slots that have become unavailable, keeping still-valid selections
+        setSelectedSlots((prevSlots) => {
+          if (prevSlots.length === 0) return prevSlots;
+          const activeCourt = next.courts.find((c) => c.court.id === resolvedCourtId);
+          if (!activeCourt) return [];
+          const availableSet = new Set(
+            activeCourt.slots.filter((s) => s.available).map((s) => s.slotLocal),
+          );
+          const remaining = prevSlots.filter((s) => availableSet.has(s));
+          if (remaining.length !== prevSlots.length) {
+            rotateIdempotencyKey();
+          }
+          return remaining;
         });
       } catch (err) {
         if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
@@ -148,7 +152,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
         }
       }
     },
-    [selectedCourtId],
+    [selectedCourtId, rotateIdempotencyKey],
   );
 
   // Refresh availability on window focus with a 30s cooldown (FR01)
@@ -156,12 +160,12 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
     const FOCUS_REFETCH_COOLDOWN_MS = 30_000;
     const onFocus = () => {
       if (navigator.onLine && Date.now() - lastFetchedAtRef.current >= FOCUS_REFETCH_COOLDOWN_MS) {
-        void fetchAvailability(selectedDate, durationMinutes);
+        void fetchAvailability(selectedDate);
       }
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [fetchAvailability, selectedDate, durationMinutes]);
+  }, [fetchAvailability, selectedDate]);
 
   const selectedCourt = useMemo(
     () =>
@@ -171,48 +175,60 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
     [availability.courts, selectedCourtId],
   );
 
-  const selectedSlot = useMemo(
-    () => selectedCourt?.slots.find((s) => s.startIso === selectedStartIso && s.available) ?? null,
-    [selectedCourt, selectedStartIso],
+  const selectedSlotObjects = useMemo(() => {
+    if (!selectedCourt || selectedSlots.length === 0) return [];
+    const selectedSet = new Set(selectedSlots);
+    return selectedCourt.slots
+      .filter((s) => selectedSet.has(s.slotLocal) && s.available)
+      .sort((a, b) => new Date(a.startIso).getTime() - new Date(b.startIso).getTime());
+  }, [selectedCourt, selectedSlots]);
+
+  const mergedRanges = useMemo(
+    () => mergeSlotStartsIntoRanges(selectedSlotObjects.map((s) => s.startIso)),
+    [selectedSlotObjects],
   );
 
-  const durationOptions = useMemo(() => {
-    const opts: number[] = [];
-    for (
-      let d = availability.venue.minDurationMinutes;
-      d <= availability.venue.maxDurationMinutes;
-      d += availability.venue.slotIntervalMinutes
-    ) {
-      opts.push(d);
-    }
-    return opts;
-  }, [
-    availability.venue.minDurationMinutes,
-    availability.venue.maxDurationMinutes,
-    availability.venue.slotIntervalMinutes,
-  ]);
+  const formattedRanges = useMemo(
+    () => formatBookingRangesList(mergedRanges, availability.venue.timezone),
+    [mergedRanges, availability.venue.timezone],
+  );
+
+  const maxSlotsPerBooking = availability.venue.maxSlotsPerBooking;
+  const isAtSlotLimit =
+    maxSlotsPerBooking !== null && selectedSlots.length === maxSlotsPerBooking;
+  const isOverSlotLimit =
+    maxSlotsPerBooking !== null && selectedSlots.length > maxSlotsPerBooking;
 
   const handleDateChange = (dateStr: string) => {
     setSelectedDate(dateStr);
-    setSelectedStartIso("");
+    setSelectedSlots([]);
     setSubmitError(null);
+    setFieldErrors((prev) => ({ ...prev, slot: undefined }));
     rotateIdempotencyKey();
-    void fetchAvailability(dateStr, durationMinutes);
-  };
-
-  const handleDurationChange = (nextDuration: number) => {
-    setDurationMinutes(nextDuration);
-    setSelectedStartIso("");
-    setSubmitError(null);
-    rotateIdempotencyKey();
-    void fetchAvailability(selectedDate, nextDuration);
+    void fetchAvailability(dateStr);
   };
 
   const handleCourtSelect = (courtId: string) => {
     setSelectedCourtId(courtId);
-    setSelectedStartIso("");
+    setSelectedSlots([]);
+    setSubmitError(null);
+    setFieldErrors((prev) => ({ ...prev, slot: undefined }));
+    rotateIdempotencyKey();
+  };
+
+  const handleToggleSlot = (slotLocal: string) => {
+    setFieldErrors((prev) => ({ ...prev, slot: undefined }));
     setSubmitError(null);
     rotateIdempotencyKey();
+    setSelectedSlots((prev) => {
+      if (prev.includes(slotLocal)) {
+        return prev.filter((s) => s !== slotLocal);
+      }
+      if (maxSlotsPerBooking !== null && prev.length >= maxSlotsPerBooking) {
+        return prev;
+      }
+      return [...prev, slotLocal].sort();
+    });
   };
 
   const selectedDateMeta = formatClientVenueShortDate(
@@ -224,10 +240,55 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
     selectedCourt?.slots.some((s) => s.available),
   );
 
+  const isContactValid = useMemo(() => {
+    const nameOk = customerName.trim().length >= 2;
+    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim());
+    const digits = customerPhone.replace(/[^\d]/g, "");
+    const phoneOk = digits.length >= 7 && digits.length <= 15 && /^[\d\s\-().+]+$/.test(customerPhone.trim());
+    return nameOk && emailOk && phoneOk;
+  }, [customerName, customerEmail, customerPhone]);
+
+  const isFormReady =
+    Boolean(selectedCourt) &&
+    selectedSlotObjects.length > 0 &&
+    !isOverSlotLimit &&
+    isContactValid;
+
+  const validateSingleField = (field: "customerName" | "customerEmail" | "customerPhone") => {
+    if (field === "customerName") {
+      setFieldErrors((prev) => ({
+        ...prev,
+        customerName:
+          customerName.trim().length < 2
+            ? "Enter your full name (at least 2 characters)."
+            : undefined,
+      }));
+    } else if (field === "customerEmail") {
+      setFieldErrors((prev) => ({
+        ...prev,
+        customerEmail: !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim())
+          ? "Enter a valid email address."
+          : undefined,
+      }));
+    } else {
+      const digits = customerPhone.replace(/[^\d]/g, "");
+      setFieldErrors((prev) => ({
+        ...prev,
+        customerPhone:
+          digits.length < 7 || digits.length > 15 || !/^[\d\s\-().+]+$/.test(customerPhone.trim())
+            ? "Enter a valid mobile number (7 to 15 digits)."
+            : undefined,
+      }));
+    }
+  };
+
   const validateClientForm = (): boolean => {
     const errs: typeof fieldErrors = {};
-    if (!selectedCourt || !selectedSlot) {
-      errs.slot = "Please choose an available court and start time.";
+    if (!selectedCourt || selectedSlotObjects.length === 0) {
+      errs.slot = "Select at least one time slot.";
+    } else if (maxSlotsPerBooking !== null && selectedSlotObjects.length > maxSlotsPerBooking) {
+      const noun = maxSlotsPerBooking === 1 ? "slot" : "slots";
+      errs.slot = `Maximum of ${maxSlotsPerBooking} ${noun} per booking.`;
     }
     if (customerName.trim().length < 2) {
       errs.customerName = "Enter your full name (at least 2 characters).";
@@ -236,7 +297,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
       errs.customerEmail = "Enter a valid email address.";
     }
     const digits = customerPhone.replace(/[^\d]/g, "");
-    if (digits.length < 7 || digits.length > 15) {
+    if (digits.length < 7 || digits.length > 15 || !/^[\d\s\-().+]+$/.test(customerPhone.trim())) {
       errs.customerPhone = "Enter a valid mobile number (7 to 15 digits).";
     }
     setFieldErrors(errs);
@@ -247,7 +308,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
     e.preventDefault();
     setSubmitError(null);
 
-    if (!validateClientForm() || !selectedCourt || !selectedSlot) {
+    if (!validateClientForm() || !selectedCourt || selectedSlotObjects.length === 0) {
       return;
     }
 
@@ -261,8 +322,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
         },
         body: JSON.stringify({
           courtId: selectedCourt.court.id,
-          startsAt: selectedSlot.startIso,
-          durationMinutes,
+          slots: selectedSlotObjects.map((s) => s.slotLocal),
           customerName: customerName.trim(),
           customerEmail: customerEmail.trim(),
           customerPhone: customerPhone.trim(),
@@ -273,11 +333,25 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
       if (!res.ok) {
         const errCode = data?.error?.code;
         const errMsg = data?.error?.message ?? "Unable to submit booking request.";
-        if (errCode === "SLOT_UNAVAILABLE" && data?.error?.details?.freshAvailability) {
-          setAvailability(data.error.details.freshAvailability as PublicAvailabilityResponse);
-          setSelectedStartIso("");
+        const freshAvail = data?.error?.details?.freshAvailability as
+          | PublicAvailabilityResponse
+          | undefined;
+
+        if (freshAvail) {
+          setAvailability(freshAvail);
+          if (errCode === "SLOT_UNAVAILABLE") {
+            const activeCourt = freshAvail.courts.find((c) => c.court.id === selectedCourt.court.id);
+            const stillAvailable = new Set(
+              (activeCourt?.slots ?? []).filter((s) => s.available).map((s) => s.slotLocal),
+            );
+            setSelectedSlots((prev) => prev.filter((s) => stillAvailable.has(s)));
+          }
+          rotateIdempotencyKey();
+        } else if (errCode === "MAX_SLOTS_EXCEEDED") {
+          void fetchAvailability(selectedDate);
           rotateIdempotencyKey();
         }
+
         setSubmitError(errMsg);
         return;
       }
@@ -335,7 +409,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
 
       {/* Main 2-column Desktop / Single-column Mobile Layout */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
-        {/* LEFT: Date, Court, Start Times, Duration */}
+        {/* LEFT: Date, Court, Available Time Slots */}
         <section
           aria-label="Court and time selection"
           className="rounded-2xl border border-[#DCE3EC] bg-white p-4 shadow-sm sm:p-6 lg:col-span-7"
@@ -399,7 +473,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
               <h2 className="text-base font-bold text-[#001F49]">Choose your court</h2>
               <button
                 type="button"
-                onClick={() => void fetchAvailability(selectedDate, durationMinutes)}
+                onClick={() => void fetchAvailability(selectedDate)}
                 disabled={loadingAvailability}
                 className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-[#00766B] hover:bg-[#E6F7F5]"
               >
@@ -458,10 +532,10 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
             )}
           </div>
 
-          {/* Available Start Times */}
+          {/* Available Time Slots */}
           <div className="mt-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-[#001F49]">Available start times</h2>
+              <h2 className="text-base font-bold text-[#001F49]">Available time slots</h2>
               {selectedCourt && (
                 <span className="text-xs font-medium text-slate-600">
                   Hours: {selectedCourt.hoursLabel}
@@ -480,7 +554,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
                 </div>
                 <button
                   type="button"
-                  onClick={() => void fetchAvailability(selectedDate, durationMinutes)}
+                  onClick={() => void fetchAvailability(selectedDate)}
                   className="shrink-0 font-semibold underline"
                 >
                   Retry
@@ -520,29 +594,29 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
                       loadingAvailability ? "pointer-events-none opacity-50" : ""
                     }`}
                     role="group"
-                    aria-label="Start time slots"
+                    aria-label="Available time slots"
                     aria-busy={loadingAvailability}
                   >
                   {selectedCourt.slots.map((slot) => {
-                    const isChosen = slot.startIso === selectedStartIso;
+                    const isChosen = selectedSlots.includes(slot.slotLocal);
+                    const disabledByLimit = (isAtSlotLimit || isOverSlotLimit) && !isChosen;
+                    const isDisabled = !slot.available || loadingAvailability || disabledByLimit;
+
                     return (
                       <button
-                        key={slot.startIso}
+                        key={slot.slotLocal}
                         type="button"
-                        disabled={!slot.available || loadingAvailability}
+                        disabled={isDisabled}
                         aria-pressed={isChosen}
-                        onClick={() => {
-                          setSelectedStartIso(slot.startIso);
-                          setFieldErrors((prev) => ({ ...prev, slot: undefined }));
-                          setSubmitError(null);
-                          rotateIdempotencyKey();
-                        }}
-                        className={`min-h-[44px] rounded-lg border px-2 text-sm font-semibold ${
+                        onClick={() => handleToggleSlot(slot.slotLocal)}
+                        className={`min-h-[44px] rounded-lg border px-2 text-sm font-semibold transition ${
                           isChosen
-                            ? "border-[#00766B] bg-[#00766B] text-white shadow-sm"
-                            : slot.available
-                              ? "border-[#DCE3EC] bg-white text-[#001F49] hover:border-[#00A99A] hover:bg-[#E6F7F5]/50"
-                              : "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 line-through"
+                            ? "border-[#00766B] bg-[#00766B] text-white shadow-sm hover:bg-[#005E55]"
+                            : !slot.available
+                              ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 line-through"
+                              : disabledByLimit
+                                ? "cursor-not-allowed border-[#DCE3EC] bg-slate-50 text-slate-400 opacity-60"
+                                : "border-[#DCE3EC] bg-white text-[#001F49] hover:border-[#00A99A] hover:bg-[#E6F7F5]/50"
                         }`}
                       >
                         {slot.label}
@@ -563,9 +637,22 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
                   )}
                 </div>
 
+                {(isAtSlotLimit || isOverSlotLimit) && maxSlotsPerBooking !== null && (
+                  <p
+                    role="status"
+                    className={`mt-2.5 text-xs font-semibold ${
+                      isOverSlotLimit ? "text-rose-700" : "text-amber-800"
+                    }`}
+                  >
+                    {isOverSlotLimit
+                      ? `Maximum of ${maxSlotsPerBooking} ${maxSlotsPerBooking === 1 ? "slot" : "slots"} per booking — please deselect ${selectedSlots.length - maxSlotsPerBooking} slot${selectedSlots.length - maxSlotsPerBooking === 1 ? "" : "s"} to continue.`
+                      : `Maximum of ${maxSlotsPerBooking} ${maxSlotsPerBooking === 1 ? "slot" : "slots"} per booking`}
+                  </p>
+                )}
+
                 {!anyAvailableSlotOnSelectedCourt && (
                   <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
-                    All {durationMinutes / 60}-hour intervals on {selectedCourt.court.name} for{" "}
+                    All 1-hour time slots on {selectedCourt.court.name} for{" "}
                     {selectedDate} are unavailable or past the {availability.venue.minNoticeMinutes}
                     -minute notice period.
                     {selectedDate === availability.minDate && tomorrowDate <= availability.maxDate && (
@@ -587,38 +674,16 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
                     <span>Available</span>
                   </span>
                   <span className="inline-flex items-center gap-1.5">
+                    <span className="h-3.5 w-3.5 rounded border border-[#00766B] bg-[#00766B]" />
+                    <span>Selected</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
                     <span className="h-3.5 w-3.5 rounded border border-slate-300 bg-slate-200" />
                     <span>Unavailable</span>
                   </span>
                 </div>
               </>
             )}
-          </div>
-
-          {/* Duration Toggle */}
-          <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-[#DCE3EC] pt-4">
-            <span className="text-sm font-bold text-[#001F49]">Duration</span>
-            <div className="flex flex-wrap gap-2" role="group" aria-label="Booking duration">
-              {durationOptions.map((mins) => {
-                const active = durationMinutes === mins;
-                const hrs = mins / 60;
-                return (
-                  <button
-                    key={mins}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => handleDurationChange(mins)}
-                    className={`min-h-[44px] rounded-lg border px-4 text-sm font-semibold ${
-                      active
-                        ? "border-[#00766B] bg-[#00766B] text-white"
-                        : "border-[#DCE3EC] bg-white text-[#001F49] hover:border-[#00A99A]"
-                    }`}
-                  >
-                    {hrs === 1 ? "1 hour" : `${hrs} hours`}
-                  </button>
-                );
-              })}
-            </div>
           </div>
         </section>
 
@@ -639,13 +704,29 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
               <Calendar className="h-4 w-4 text-[#00766B]" aria-hidden="true" />
               <span>{selectedDateMeta.full}</span>
             </div>
-            <div className="flex items-center gap-2 text-slate-700">
-              <Clock className="h-4 w-4 text-[#00766B]" aria-hidden="true" />
-              <span>
-                {selectedSlot
-                  ? `${formatClientTimeRange(selectedSlot.startIso, selectedSlot.endIso, availability.venue.timezone)} (${availability.venue.timezone})`
-                  : "Select an available start time"}
-              </span>
+            <div className="flex items-start gap-2 text-slate-700">
+              <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#00766B]" aria-hidden="true" />
+              {formattedRanges.length > 0 ? (
+                <div className="space-y-1">
+                  <ul className="space-y-0.5 font-medium text-[#001F49]">
+                    {formattedRanges.map((rangeLabel) => (
+                      <li key={rangeLabel}>
+                        {rangeLabel} ({availability.venue.timezone})
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="flex flex-wrap items-center gap-x-2 text-xs font-semibold text-slate-600">
+                    <span>{formatTotalHoursLabel(selectedSlotObjects.length)}</span>
+                    {maxSlotsPerBooking !== null && (
+                      <span>
+                        • {selectedSlotObjects.length} of {maxSlotsPerBooking} slots selected
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <span>Select at least one time slot</span>
+              )}
             </div>
           </div>
 
@@ -682,6 +763,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
                   setFieldErrors((prev) => ({ ...prev, customerName: undefined }));
                   rotateIdempotencyKey();
                 }}
+                onBlur={() => validateSingleField("customerName")}
                 placeholder="Enter your full name"
                 className="mt-1.5 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] bg-white px-3.5 text-sm text-[#0F172A] placeholder:text-slate-400 focus:border-[#00766B]"
               />
@@ -706,6 +788,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
                   setFieldErrors((prev) => ({ ...prev, customerEmail: undefined }));
                   rotateIdempotencyKey();
                 }}
+                onBlur={() => validateSingleField("customerEmail")}
                 placeholder="Enter your email address"
                 className="mt-1.5 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] bg-white px-3.5 text-sm text-[#0F172A] placeholder:text-slate-400 focus:border-[#00766B]"
               />
@@ -730,6 +813,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
                   setFieldErrors((prev) => ({ ...prev, customerPhone: undefined }));
                   rotateIdempotencyKey();
                 }}
+                onBlur={() => validateSingleField("customerPhone")}
                 placeholder="e.g. +639171234567"
                 className="mt-1.5 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] bg-white px-3.5 text-sm text-[#0F172A] placeholder:text-slate-400 focus:border-[#00766B]"
               />
@@ -757,7 +841,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
 
             <button
               type="submit"
-              disabled={submitting || isOffline}
+              disabled={submitting || isOffline || !isFormReady}
               className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#00766B] px-5 text-base font-bold text-white shadow-sm transition hover:bg-[#005E55] disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}

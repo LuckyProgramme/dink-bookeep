@@ -1,4 +1,10 @@
 import { DateTime } from "luxon";
+export {
+  formatBookingRangesList,
+  formatTotalHoursLabel,
+  mergeSlotStartsIntoRanges,
+  type BookingTimeRange,
+} from "@/lib/booking/slots";
 
 export function formatClientVenueDate(iso: string, timezone: string): string {
   return DateTime.fromISO(iso, { zone: "utc" }).setZone(timezone).toFormat("cccc, LLLL d, yyyy");
@@ -28,7 +34,7 @@ export function formatClientVenueDateTime(iso: string, timezone: string): string
 }
 
 export function formatClientTimeRange(startIso: string, endIso: string, timezone: string): string {
-  return `${formatClientVenueTime(startIso, timezone)} – ${formatClientVenueTime(endIso, timezone)}`;
+  return `${formatClientVenueTime(startIso, timezone)} - ${formatClientVenueTime(endIso, timezone)}`;
 }
 
 export function addDaysLocal(localDate: string, days: number, timezone: string): string {

@@ -20,10 +20,11 @@ import {
 } from "lucide-react";
 import type { BookingStatus, PrivateBookingStatusView } from "@/lib/booking/types";
 import {
-  formatClientTimeRange,
+  formatBookingRangesList,
   formatClientVenueDate,
   formatClientVenueDateTime,
   formatCountdownMs,
+  formatTotalHoursLabel,
 } from "@/lib/client/format";
 import { ReceiptLightboxModal } from "@/components/shared/ReceiptLightboxModal";
 import { StatusBadge } from "@/components/shared/StatusBadge";
@@ -460,11 +461,16 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
             <Calendar className="h-4 w-4 text-[#00766B]" aria-hidden="true" />
             <span>{formatClientVenueDate(booking.startsAtIso, booking.timezone)}</span>
           </div>
-          <div className="flex items-center gap-2 text-slate-700">
-            <Clock className="h-4 w-4 text-[#00766B]" aria-hidden="true" />
-            <span>
-              {formatClientTimeRange(booking.startsAtIso, booking.endsAtIso, booking.timezone)}
-            </span>
+          <div className="flex items-start gap-2 text-slate-700">
+            <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#00766B]" aria-hidden="true" />
+            <div className="space-y-0.5">
+              {formatBookingRangesList(booking.ranges, booking.timezone).map((rangeLabel) => (
+                <div key={rangeLabel}>{rangeLabel}</div>
+              ))}
+              <div className="text-xs font-semibold text-slate-600">
+                {formatTotalHoursLabel(booking.totalHours)}
+              </div>
+            </div>
           </div>
           <div className="pt-1 text-xs font-medium text-slate-600">
             Venue timezone: <span className="font-semibold text-[#001F49]">{booking.timezone}</span>

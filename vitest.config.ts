@@ -9,7 +9,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["tests/regression/**/*.test.ts"],
+    include: ["tests/regression/**/*.test.ts", "tests/unit/**/*.test.ts"],
     testTimeout: 30000,
     hookTimeout: 30000,
     fileParallelism: false,

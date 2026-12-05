@@ -1,16 +1,15 @@
 "use client";
 
-import { DateTime } from "luxon";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, Loader2, X } from "lucide-react";
+import type { PublicAvailabilityResponse } from "@/lib/booking/types";
+import { mergeSlotStartsIntoRanges } from "@/lib/booking/slots";
 import { adminFetch } from "@/lib/client/admin-api";
+import { formatBookingRangesList, formatTotalHoursLabel } from "@/lib/client/format";
 
 interface ManualBookingModalProps {
   defaultDate: string;
   timezone: string;
-  slotIntervalMinutes: number;
-  minDurationMinutes: number;
-  maxDurationMinutes: number;
   courts: Array<{ id: string; name: string; isActive: boolean }>;
   onClose: () => void;
   onCreated: () => void;
@@ -19,9 +18,6 @@ interface ManualBookingModalProps {
 export function ManualBookingModal({
   defaultDate,
   timezone,
-  slotIntervalMinutes,
-  minDurationMinutes,
-  maxDurationMinutes,
   courts,
   onClose,
   onCreated,
@@ -29,29 +25,66 @@ export function ManualBookingModal({
   const activeCourts = courts.filter((c) => c.isActive);
   const [courtId, setCourtId] = useState(activeCourts[0]?.id ?? "");
   const [date, setDate] = useState(defaultDate);
-  const [time, setTime] = useState("10:00");
-  const [durationMinutes, setDurationMinutes] = useState(minDurationMinutes);
+  const [selectedSlots, setSelectedSlots] = useState<string[]>([]);
+  const [availability, setAvailability] = useState<PublicAvailabilityResponse | null>(null);
+  const [loadingSlots, setLoadingSlots] = useState(false);
   const [customerName, setCustomerName] = useState("");
   const [customerEmail, setCustomerEmail] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const durationOptions: number[] = [];
-  for (let d = minDurationMinutes; d <= maxDurationMinutes; d += slotIntervalMinutes) {
-    durationOptions.push(d);
-  }
-  const timeOptions: string[] = [];
-  for (let h = 6; h <= 21; h++) {
-    timeOptions.push(`${String(h).padStart(2, "0")}:00`);
-  }
+  useEffect(() => {
+    if (!date) return;
+    let cancelled = false;
+    async function loadSlots() {
+      setLoadingSlots(true);
+      try {
+        const res = await fetch(`/api/public/availability?date=${encodeURIComponent(date)}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) throw new Error("Failed to load slots");
+        const avail = (await res.json()) as PublicAvailabilityResponse;
+        if (!cancelled) setAvailability(avail);
+      } catch {
+        if (!cancelled) setAvailability(null);
+      } finally {
+        if (!cancelled) setLoadingSlots(false);
+      }
+    }
+    void loadSlots();
+    return () => {
+      cancelled = true;
+    };
+  }, [date]);
+
+  const courtSlots = useMemo(() => {
+    if (!availability) return [];
+    const court = availability.courts.find((c) => c.court.id === courtId);
+    if (!court) return [];
+    const nowMs = new Date(availability.serverNowIso).getTime();
+    return court.slots.map((slot) => ({
+      ...slot,
+      adminSelectable:
+        slot.available ||
+        (slot.reasonCode === "NOTICE_PERIOD" && new Date(slot.endIso).getTime() > nowMs),
+    }));
+  }, [availability, courtId]);
+
+  const summaryRanges = useMemo(() => {
+    const slotMap = new Map(courtSlots.map((s) => [s.slotLocal, s.startIso]));
+    const startIsos = selectedSlots
+      .map((local) => slotMap.get(local))
+      .filter((iso): iso is string => Boolean(iso));
+    if (startIsos.length === 0) return [];
+    return formatBookingRangesList(mergeSlotStartsIntoRanges(startIsos), timezone);
+  }, [courtSlots, selectedSlots, timezone]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    const dt = DateTime.fromISO(`${date}T${time}:00`, { zone: timezone });
-    if (!dt.isValid) {
-      setError("Enter a valid date and time.");
+    if (selectedSlots.length === 0) {
+      setError("Select at least one time slot.");
       return;
     }
 
@@ -61,8 +94,7 @@ export function ManualBookingModal({
         method: "POST",
         body: JSON.stringify({
           courtId,
-          startsAt: dt.toUTC().toISO(),
-          durationMinutes,
+          slots: selectedSlots,
           customerName: customerName.trim(),
           customerEmail: customerEmail.trim(),
           customerPhone: customerPhone.trim(),
@@ -121,7 +153,10 @@ export function ManualBookingModal({
               <select
                 id="mb-court"
                 value={courtId}
-                onChange={(e) => setCourtId(e.target.value)}
+                onChange={(e) => {
+                  setCourtId(e.target.value);
+                  setSelectedSlots([]);
+                }}
                 className="mt-1 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] px-3 text-sm"
               >
                 {activeCourts.map((c) => (
@@ -140,44 +175,68 @@ export function ManualBookingModal({
                 type="date"
                 required
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => {
+                  setDate(e.target.value);
+                  setSelectedSlots([]);
+                }}
                 className="mt-1 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] px-3 text-sm"
               />
             </div>
-            <div>
-              <label htmlFor="mb-time" className="block text-sm font-semibold text-[#001F49]">
-                Start time
-              </label>
-              <select
-                id="mb-time"
-                value={time}
-                onChange={(e) => setTime(e.target.value)}
-                className="mt-1 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] px-3 text-sm"
+          </div>
+
+          <div>
+            <p className="block text-sm font-semibold text-[#001F49]">
+              Available time slots
+            </p>
+            {loadingSlots ? (
+              <div className="mt-2 flex items-center gap-2 text-xs text-slate-600">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#00766B]" />
+                <span>Loading time slots…</span>
+              </div>
+            ) : courtSlots.length === 0 ? (
+              <p className="mt-1 text-xs text-slate-600">
+                No operating hours available on this date.
+              </p>
+            ) : (
+              <div
+                className="mt-1.5 grid grid-cols-3 gap-1.5 sm:grid-cols-4"
+                role="group"
+                aria-label="Manual booking time slots"
               >
-                {timeOptions.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="mb-duration" className="block text-sm font-semibold text-[#001F49]">
-                Duration
-              </label>
-              <select
-                id="mb-duration"
-                value={durationMinutes}
-                onChange={(e) => setDurationMinutes(Number(e.target.value))}
-                className="mt-1 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] px-3 text-sm"
-              >
-                {durationOptions.map((d) => (
-                  <option key={d} value={d}>
-                    {d / 60} hour{d > 60 ? "s" : ""}
-                  </option>
-                ))}
-              </select>
-            </div>
+                {courtSlots.map((slot) => {
+                  const isChosen = selectedSlots.includes(slot.slotLocal);
+                  return (
+                    <button
+                      key={slot.slotLocal}
+                      type="button"
+                      disabled={!slot.adminSelectable}
+                      aria-pressed={isChosen}
+                      onClick={() => {
+                        setSelectedSlots((prev) =>
+                          prev.includes(slot.slotLocal)
+                            ? prev.filter((s) => s !== slot.slotLocal)
+                            : [...prev, slot.slotLocal].sort(),
+                        );
+                      }}
+                      className={`min-h-[40px] rounded-lg border px-2 text-xs font-semibold ${
+                        isChosen
+                          ? "border-[#00766B] bg-[#00766B] text-white"
+                          : slot.adminSelectable
+                            ? "border-[#DCE3EC] bg-white text-[#001F49] hover:border-[#00A99A]"
+                            : "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 line-through"
+                      }`}
+                    >
+                      {slot.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <p className="mt-1.5 text-xs font-medium text-[#001F49]">
+              {summaryRanges.length > 0
+                ? `${summaryRanges.join(", ")} • ${formatTotalHoursLabel(selectedSlots.length)}`
+                : "Select at least one time slot"}
+            </p>
           </div>
 
           <div>
@@ -240,7 +299,7 @@ export function ManualBookingModal({
             </button>
             <button
               type="submit"
-              disabled={submitting || activeCourts.length === 0}
+              disabled={submitting || activeCourts.length === 0 || selectedSlots.length === 0}
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#00766B] px-5 text-sm font-bold text-white hover:bg-[#005E55] disabled:opacity-60"
             >
               {submitting && <Loader2 className="h-4 w-4 animate-spin" />}

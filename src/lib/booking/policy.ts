@@ -1,17 +1,18 @@
 import type { PoolClient } from "pg";
-import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
+import { AppError, ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import {
+  addMinutes,
   formatMinutesTo12h,
+  formatVenueTime,
   getVenueDateWindowBounds,
-  getVenueLocalDateStr,
   isSameVenueLocalDate,
   localDateAndTimeToUtc,
   localDateToUtcRange,
   parseTimeToMinutes,
   startOfCurrentHour,
-  toVenueDateTime,
 } from "@/lib/time";
 import type { DbQueryable } from "@/lib/db";
+import { SLOT_DURATION_MINUTES, parseSlotInputToUtc } from "./slots";
 import type { VenuePolicy } from "./types";
 
 export interface EffectiveOperatingHours {
@@ -31,8 +32,7 @@ export async function getPrimaryVenue(db: DbQueryable): Promise<VenuePolicy> {
     name: string;
     timezone: string;
     slot_interval_minutes: number;
-    min_duration_minutes: number;
-    max_duration_minutes: number;
+    max_slots_per_booking: number | null;
     booking_window_days: number;
     min_notice_minutes: number;
     hold_duration_minutes: number;
@@ -47,8 +47,8 @@ export async function getPrimaryVenue(db: DbQueryable): Promise<VenuePolicy> {
     row_version: number;
   }>(
     `SELECT
-       id, slug, name, timezone, slot_interval_minutes, min_duration_minutes,
-       max_duration_minutes, booking_window_days, min_notice_minutes,
+       id, slug, name, timezone, slot_interval_minutes, max_slots_per_booking,
+       booking_window_days, min_notice_minutes,
        hold_duration_minutes, approval_service_hours_note, admin_notification_email,
        payment_instructions, payment_qr_url,
        (payment_qr_data IS NOT NULL) AS has_custom_qr,
@@ -73,9 +73,8 @@ export async function getPrimaryVenue(db: DbQueryable): Promise<VenuePolicy> {
     slug: row.slug,
     name: row.name,
     timezone: row.timezone,
-    slotIntervalMinutes: row.slot_interval_minutes,
-    minDurationMinutes: row.min_duration_minutes,
-    maxDurationMinutes: row.max_duration_minutes,
+    slotIntervalMinutes: SLOT_DURATION_MINUTES,
+    maxSlotsPerBooking: row.max_slots_per_booking ?? null,
     bookingWindowDays: row.booking_window_days,
     minNoticeMinutes: row.min_notice_minutes,
     holdDurationMinutes: row.hold_duration_minutes,
@@ -219,50 +218,72 @@ export async function resolveCourtEffectiveHoursForDate(
   return hoursMap.get(courtId)!;
 }
 
-export async function validateBookingIntervalAgainstPolicy(
+export interface ValidatedSlotsResult {
+  courtName: string;
+  isActive: boolean;
+  localDate: string;
+  slotStartsUtc: Date[];
+  slotLocals: string[];
+  firstSlotStart: Date;
+  lastSlotEnd: Date;
+}
+
+export async function validateBookingSlotsAgainstPolicy(
   client: PoolClient,
   opts: {
     venue: VenuePolicy;
     courtId: string;
-    startsAt: Date;
-    endsAt: Date;
+    rawSlots: string[];
     now: Date;
     mode: "GUEST" | "ADMIN_MANUAL" | "ADMIN_RESCHEDULE";
+    excludeBookingId?: string;
   },
-): Promise<{ courtName: string; isActive: boolean }> {
-  const { venue, courtId, startsAt, endsAt, now, mode } = opts;
+): Promise<ValidatedSlotsResult> {
+  const { venue, courtId, rawSlots, now, mode, excludeBookingId } = opts;
 
-  if (!(startsAt < endsAt)) {
-    throw new ValidationError("Start time must be before end time.");
+  if (rawSlots.length === 0) {
+    throw new ValidationError("Select at least one time slot.");
   }
 
-  const durationMinutes = Math.round((endsAt.getTime() - startsAt.getTime()) / 60_000);
   if (
-    durationMinutes < venue.minDurationMinutes ||
-    durationMinutes > venue.maxDurationMinutes ||
-    durationMinutes % venue.slotIntervalMinutes !== 0
+    mode === "GUEST" &&
+    venue.maxSlotsPerBooking !== null &&
+    rawSlots.length > venue.maxSlotsPerBooking
   ) {
-    throw new ValidationError(
-      `Booking duration must be between ${venue.minDurationMinutes} and ${venue.maxDurationMinutes} minutes in ${venue.slotIntervalMinutes}-minute increments.`,
+    const noun = venue.maxSlotsPerBooking === 1 ? "slot" : "slots";
+    throw new AppError(
+      400,
+      "MAX_SLOTS_EXCEEDED",
+      `Maximum of ${venue.maxSlotsPerBooking} ${noun} per booking.`,
+      { maxSlotsPerBooking: venue.maxSlotsPerBooking },
     );
   }
 
-  const localStart = toVenueDateTime(startsAt, venue.timezone);
-  const startMinutesOfDay = localStart.hour * 60 + localStart.minute;
-  if (
-    localStart.second !== 0 ||
-    localStart.millisecond !== 0 ||
-    startMinutesOfDay % venue.slotIntervalMinutes !== 0
-  ) {
-    throw new ValidationError(
-      `Start time must align with ${venue.slotIntervalMinutes}-minute venue slot intervals.`,
-    );
+  const parsedSlots = rawSlots.map((raw) => parseSlotInputToUtc(raw, venue.timezone));
+
+  // Reject duplicate slots
+  const seenMs = new Set<number>();
+  for (const s of parsedSlots) {
+    const ms = s.utcDate.getTime();
+    if (seenMs.has(ms)) {
+      throw new ValidationError("Duplicate time slots are not permitted.");
+    }
+    seenMs.add(ms);
   }
 
-  if (!isSameVenueLocalDate(startsAt, endsAt, venue.timezone)) {
-    throw new ValidationError(
-      `Bookings cannot cross local midnight in ${venue.timezone}.`,
-    );
+  parsedSlots.sort((a, b) => a.utcDate.getTime() - b.utcDate.getTime());
+
+  const localDate = parsedSlots[0]!.localDate;
+  for (const s of parsedSlots) {
+    if (s.localDate !== localDate) {
+      throw new ValidationError("All selected time slots in a booking must be on the same date.");
+    }
+    const slotEnd = addMinutes(s.utcDate, SLOT_DURATION_MINUTES);
+    if (!isSameVenueLocalDate(s.utcDate, slotEnd, venue.timezone)) {
+      throw new ValidationError(
+        `Bookings cannot cross local midnight in ${venue.timezone}.`,
+      );
+    }
   }
 
   const courtRes = await client.query<{
@@ -279,44 +300,139 @@ export async function validateBookingIntervalAgainstPolicy(
     throw new ConflictError("COURT_INACTIVE", `${court.name} is currently unavailable for booking.`);
   }
 
-  const localDate = getVenueLocalDateStr(startsAt, venue.timezone);
   const { minDate, maxDate } = getVenueDateWindowBounds(now, venue.timezone, venue.bookingWindowDays);
-
   if (localDate < minDate || localDate > maxDate) {
     throw new ValidationError(
       `Bookings are only permitted within the ${venue.bookingWindowDays}-day booking window (${minDate} to ${maxDate} ${venue.timezone}).`,
     );
   }
 
-  if (mode === "GUEST") {
-    const earliestAllowed = new Date(now.getTime() + venue.minNoticeMinutes * 60_000);
-    if (startsAt.getTime() < earliestAllowed.getTime()) {
-      throw new ValidationError(
-        `Online requests must start at least ${venue.minNoticeMinutes} minutes from now.`,
+  const { dayStartUtc, dayEndUtc } = localDateToUtcRange(localDate, venue.timezone);
+  const [hours, allocRes] = await Promise.all([
+    resolveCourtEffectiveHoursForDate(client, venue, courtId, localDate),
+    client.query<{ starts_at: Date; ends_at: Date; kind: "BOOKING" | "BLOCK" }>(
+      `SELECT a.starts_at, a.ends_at, a.kind
+       FROM allocations a
+       LEFT JOIN bookings b ON b.id = a.booking_id
+       WHERE a.court_id = $1
+         AND a.is_active = true
+         AND a.interval_range && tstzrange($2, $3, '[)')
+         ${excludeBookingId ? "AND (a.booking_id IS NULL OR a.booking_id <> $5)" : ""}
+         AND (
+           a.kind = 'BLOCK'
+           OR (
+             b.id IS NOT NULL
+             AND NOT (
+               b.status IN ('AWAITING_PAYMENT_PROOF', 'PENDING')
+               AND b.expires_at IS NOT NULL
+               AND b.expires_at <= $4
+             )
+           )
+         )`,
+      excludeBookingId
+        ? [courtId, dayStartUtc, dayEndUtc, now, excludeBookingId]
+        : [courtId, dayStartUtc, dayEndUtc, now],
+    ),
+  ]);
+
+  const earliestGuestStartMs = now.getTime() + venue.minNoticeMinutes * 60_000;
+  const adminHourFloorMs = startOfCurrentHour(now).getTime();
+
+  const failedSlotReasons: Array<{ slot: string; label: string; reason: string }> = [];
+  let hasScheduleConflict = false;
+
+  for (const s of parsedSlots) {
+    const slotStartMs = s.utcDate.getTime();
+    const slotEnd = addMinutes(s.utcDate, SLOT_DURATION_MINUTES);
+    const slotEndMs = slotEnd.getTime();
+    const label = formatVenueTime(s.utcDate, venue.timezone);
+
+    if (!hours.isOpen) {
+      hasScheduleConflict = true;
+      failedSlotReasons.push({
+        slot: s.slotLocal,
+        label,
+        reason: `${court.name} is closed on ${localDate}${hours.closureReason ? ` (${hours.closureReason})` : ""}`,
+      });
+      continue;
+    }
+
+    if (slotStartMs < hours.openUtc.getTime() || slotEndMs > hours.closeUtc.getTime()) {
+      failedSlotReasons.push({
+        slot: s.slotLocal,
+        label,
+        reason: `Outside operating hours (${hours.hoursLabel})`,
+      });
+      continue;
+    }
+
+    if (mode === "GUEST") {
+      if (slotStartMs <= now.getTime()) {
+        failedSlotReasons.push({
+          slot: s.slotLocal,
+          label,
+          reason: "Time slot is in the past",
+        });
+        continue;
+      }
+      if (slotStartMs < earliestGuestStartMs) {
+        failedSlotReasons.push({
+          slot: s.slotLocal,
+          label,
+          reason: `Requires at least ${venue.minNoticeMinutes} minutes advance notice`,
+        });
+        continue;
+      }
+    } else if (slotStartMs < adminHourFloorMs || slotEndMs <= now.getTime()) {
+      failedSlotReasons.push({
+        slot: s.slotLocal,
+        label,
+        reason: "Time slot has already ended",
+      });
+      continue;
+    }
+
+    const overlap = allocRes.rows.find(
+      (a) => a.starts_at.getTime() < slotEndMs && a.ends_at.getTime() > slotStartMs,
+    );
+    if (overlap) {
+      hasScheduleConflict = true;
+      failedSlotReasons.push({
+        slot: s.slotLocal,
+        label,
+        reason: overlap.kind === "BLOCK" ? "Court blocked" : "Already reserved",
+      });
+    }
+  }
+
+  if (failedSlotReasons.length > 0) {
+    const failedSlots = failedSlotReasons.map((f) => f.slot);
+    const failedLabels = failedSlotReasons.map((f) => f.label);
+    if (hasScheduleConflict) {
+      throw new ConflictError(
+        "SLOT_UNAVAILABLE",
+        `Unavailable time slot(s): ${failedLabels.join(", ")}. Please adjust your selection.`,
+        { failedSlots, failedSlotReasons },
       );
     }
-  } else {
-    // Admin walk-in & reschedule: allow imminent/current-hour walk-in bookings whose end is still in the future
-    const hourFloor = startOfCurrentHour(now);
-    if (startsAt.getTime() < hourFloor.getTime() || endsAt.getTime() <= now.getTime()) {
-      throw new ValidationError("Cannot book or reschedule into a time slot that has already ended.");
-    }
-  }
-
-  const hours = await resolveCourtEffectiveHoursForDate(client, venue, courtId, localDate);
-  if (!hours.isOpen) {
-    throw new ConflictError(
-      "OUTSIDE_OPERATING_HOURS",
-      `${court.name} is closed on ${localDate}${hours.closureReason ? ` (${hours.closureReason})` : ""}.`,
+    throw new ValidationError(
+      `Invalid or unavailable time slot(s): ${failedLabels.join(", ")}.`,
+      { failedSlots, failedSlotReasons },
     );
   }
 
-  if (startsAt.getTime() < hours.openUtc.getTime() || endsAt.getTime() > hours.closeUtc.getTime()) {
-    throw new ConflictError(
-      "OUTSIDE_OPERATING_HOURS",
-      `Selected time falls outside ${court.name}'s operating hours (${hours.hoursLabel}).`,
-    );
-  }
+  const slotStartsUtc = parsedSlots.map((s) => s.utcDate);
+  const slotLocals = parsedSlots.map((s) => s.slotLocal);
+  const firstSlotStart = slotStartsUtc[0]!;
+  const lastSlotEnd = addMinutes(slotStartsUtc[slotStartsUtc.length - 1]!, SLOT_DURATION_MINUTES);
 
-  return { courtName: court.name, isActive: court.is_active };
+  return {
+    courtName: court.name,
+    isActive: court.is_active,
+    localDate,
+    slotStartsUtc,
+    slotLocals,
+    firstSlotStart,
+    lastSlotEnd,
+  };
 }

@@ -15,16 +15,28 @@ import {
   RefreshCw,
   Search,
   Wrench,
+  X,
 } from "lucide-react";
+import {
+  groupOtherDateSearchMatches,
+  matchesBookingSearch,
+  shouldShowBookingInDayGrid,
+} from "@/lib/booking/bookings-filter";
 import type { BookingSummaryAdmin, VenuePolicy } from "@/lib/booking/types";
 import { adminFetch } from "@/lib/client/admin-api";
 import {
   addDaysLocal,
+  formatBookingRangesList,
   formatClientTimeRange,
   formatClientVenueDate,
   formatClientVenueDateTime,
   formatClientVenueTime,
 } from "@/lib/client/format";
+
+function formatBookingSummaryTime(b: BookingSummaryAdmin, tz: string): string {
+  const rangesText = formatBookingRangesList(b.ranges, tz).join(", ");
+  return `${rangesText} (${b.totalHours}h)`;
+}
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { BookingDetailModal } from "./BookingDetailModal";
 import { ManualBookingModal } from "./ManualBookingModal";
@@ -79,6 +91,8 @@ export function BookingsWorkspace({
   const [declineTarget, setDeclineTarget] = useState<BookingSummaryAdmin | null>(null);
   const [declineReason, setDeclineReason] = useState("");
   const fetchAbortRef = useRef<AbortController | null>(null);
+  const didMountSearchRef = useRef(false);
+  const dayGridScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     return () => {
@@ -134,6 +148,22 @@ export function BookingsWorkspace({
     [date, view, statusFilter, courtFilter, searchInput],
   );
 
+  const fetchBookingsRef = useRef(fetchBookings);
+  useEffect(() => {
+    fetchBookingsRef.current = fetchBookings;
+  }, [fetchBookings]);
+
+  useEffect(() => {
+    if (!didMountSearchRef.current) {
+      didMountSearchRef.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void fetchBookingsRef.current({ nextSearch: searchInput });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
   const handleQueueConfirm = async (item: BookingSummaryAdmin) => {
     setQueueBusyId(item.id);
     setError(null);
@@ -178,6 +208,30 @@ export function BookingsWorkspace({
   const tz = data.venue.timezone;
   const visibleCourts =
     courtFilter === "ALL" ? data.courts : data.courts.filter((c) => c.id === courtFilter);
+
+  const trimmedSearch = searchInput.trim();
+  const filteredDayBookings = data.bookings.filter((b) =>
+    shouldShowBookingInDayGrid(b, { statusFilter, searchQuery: trimmedSearch }),
+  );
+  const filteredBookings = data.bookings.filter((b) =>
+    matchesBookingSearch(b, trimmedSearch),
+  );
+  const filteredMobileBlocks =
+    trimmedSearch.length === 0
+      ? data.blocks
+      : data.blocks.filter((bl) =>
+          `${bl.courtName} ${bl.reason}`.toLowerCase().includes(trimmedSearch.toLowerCase()),
+        );
+  const otherDateMatches =
+    trimmedSearch.length > 0
+      ? groupOtherDateSearchMatches(data.searchResults, {
+          currentDate: date,
+          view,
+          timezone: tz,
+        })
+      : [];
+  const currentScheduleMatchesCount =
+    view === "day" ? filteredDayBookings.length : filteredBookings.length;
 
   const calendarHours = Array.from({ length: 16 }, (_, idx) => 6 + idx); // 06:00 to 21:00
   const dateLabel = DateTime.fromISO(date, { zone: tz }).toFormat("cccc, LLLL d, yyyy");
@@ -264,64 +318,10 @@ export function BookingsWorkspace({
         </div>
       )}
 
-      {/* Search Results Banner if searching */}
-      {data.searchResults !== null && (
-        <section className="rounded-2xl border border-[#DCE3EC] bg-white p-4 shadow-sm">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-[#001F49]">
-              Search results ({data.searchResults.length})
-            </h2>
-            <button
-              type="button"
-              onClick={() => {
-                setSearchInput("");
-                void fetchBookings({ nextSearch: "" });
-              }}
-              className="text-xs font-semibold text-[#00766B] hover:underline"
-            >
-              Clear search
-            </button>
-          </div>
-          {data.searchResults.length === 0 ? (
-            <p className="mt-2 text-sm text-slate-600">No bookings matched that query.</p>
-          ) : (
-            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {data.searchResults.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  onClick={() => setSelectedBookingId(b.id)}
-                  className="flex flex-col items-start rounded-xl border border-[#DCE3EC] bg-slate-50 p-3 text-left text-xs hover:border-[#00766B]"
-                >
-                  <div className="flex w-full items-center justify-between gap-2">
-                    <span className="font-mono font-bold text-[#001F49]">{b.reference}</span>
-                    <StatusBadge status={b.status} size="sm" />
-                  </div>
-                  <p className="mt-1 flex items-center gap-1.5 font-bold text-[#001F49]">
-                    <span>{b.customerName}</span>
-                    {b.anonymizedAtIso && (
-                      <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-800">
-                        Anonymized
-                      </span>
-                    )}
-                  </p>
-                  <p className="text-slate-600">
-                    {b.courtName} • {formatClientVenueDate(b.startsAtIso, tz)}
-                  </p>
-                  <p className="text-slate-600">
-                    {formatClientTimeRange(b.startsAtIso, b.endsAtIso, tz)}
-                  </p>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
-
       {/* Main Split: Calendar/Agenda + Right Pending Queue */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 xl:items-start">
         {/* Calendar / Agenda Card */}
-        <section className="rounded-2xl border border-[#DCE3EC] bg-white p-4 shadow-sm sm:p-5 xl:col-span-8">
+        <section className="min-w-0 rounded-2xl border border-[#DCE3EC] bg-white p-4 shadow-sm sm:p-5 xl:col-span-8">
           {/* Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -426,7 +426,20 @@ export function BookingsWorkspace({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void fetchBookings();
+                const firstOtherDateMatch = otherDateMatches[0];
+                if (
+                  trimmedSearch.length > 0 &&
+                  currentScheduleMatchesCount === 0 &&
+                  firstOtherDateMatch
+                ) {
+                  setDate(firstOtherDateMatch.date);
+                  void fetchBookings({
+                    nextDate: firstOtherDateMatch.date,
+                    nextSearch: searchInput,
+                  });
+                  return;
+                }
+                void fetchBookings({ nextSearch: searchInput });
               }}
               className="relative"
             >
@@ -435,13 +448,26 @@ export function BookingsWorkspace({
                 aria-hidden="true"
               />
               <input
-                type="search"
+                type="text"
                 aria-label="Search bookings by reference or customer"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder="Search DV-ref, name, email..."
-                className="min-h-[44px] w-full rounded-xl border border-[#DCE3EC] pl-9 pr-3 text-sm"
+                className="min-h-[44px] w-full rounded-xl border border-[#DCE3EC] pl-9 pr-9 text-sm"
               />
+              {searchInput.length > 0 && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setSearchInput("");
+                    void fetchBookings({ nextSearch: "" });
+                  }}
+                  className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-[#001F49]"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
             </form>
 
             <select
@@ -482,10 +508,94 @@ export function BookingsWorkspace({
             </select>
           </div>
 
+          {/* Inline Search Filter Status & Cross-Date Jump Pills */}
+          {trimmedSearch.length > 0 && (
+            <div className="mt-3 rounded-xl border border-[#00A99A]/30 bg-[#E6F7F5]/60 px-3.5 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold text-[#001F49]">
+                  {currentScheduleMatchesCount > 0 ? (
+                    <>
+                      Showing {currentScheduleMatchesCount} matching booking
+                      {currentScheduleMatchesCount === 1 ? "" : "s"} for &ldquo;{trimmedSearch}&rdquo;
+                    </>
+                  ) : (
+                    <>
+                      No bookings match &ldquo;{trimmedSearch}&rdquo; on{" "}
+                      {view === "week" ? `week of ${dateLabel}` : dateLabel}
+                    </>
+                  )}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchInput("");
+                    void fetchBookings({ nextSearch: "" });
+                  }}
+                  className="font-bold text-[#00766B] hover:underline"
+                >
+                  Clear search
+                </button>
+              </div>
+              {otherDateMatches.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium text-slate-700">
+                    {currentScheduleMatchesCount > 0
+                      ? "Also on other dates:"
+                      : "Found on other dates — jump to schedule:"}
+                  </span>
+                  {otherDateMatches.map((m) => (
+                    <button
+                      key={m.date}
+                      type="button"
+                      onClick={() => {
+                        setDate(m.date);
+                        void fetchBookings({ nextDate: m.date, nextSearch: searchInput });
+                      }}
+                      className="inline-flex min-h-[28px] items-center gap-1 rounded-full border border-[#00766B]/30 bg-white px-2.5 py-0.5 font-semibold text-[#001F49] transition hover:border-[#00766B] hover:bg-[#E6F7F5]"
+                    >
+                      <span>{DateTime.fromISO(m.date, { zone: tz }).toFormat("ccc, LLL d")}</span>
+                      <span className="text-[#00766B]">({m.count})</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Horizontal Scroll Helper for >3 Courts */}
+          {view === "day" && visibleCourts.length > 3 && (
+            <div className="mt-4 hidden items-center justify-between gap-2 text-xs text-slate-600 md:flex">
+              <span>Showing {visibleCourts.length} courts — scroll horizontally to view all</span>
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="Scroll courts left"
+                  onClick={() =>
+                    dayGridScrollRef.current?.scrollBy({ left: -240, behavior: "smooth" })
+                  }
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#DCE3EC] bg-white text-[#001F49] hover:bg-slate-50"
+                >
+                  <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Scroll courts right"
+                  onClick={() =>
+                    dayGridScrollRef.current?.scrollBy({ left: 240, behavior: "smooth" })
+                  }
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#DCE3EC] bg-white text-[#001F49] hover:bg-slate-50"
+                >
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Desktop/Tablet Day Grid */}
           {view === "day" && (
             <div
-              className={`mt-5 hidden overflow-x-auto transition-opacity md:block ${
+              ref={dayGridScrollRef}
+              className={`mt-4 hidden overflow-x-auto rounded-xl border border-[#DCE3EC] transition-opacity md:block ${
                 loading ? "pointer-events-none opacity-60" : ""
               }`}
               aria-busy={loading}
@@ -493,9 +603,18 @@ export function BookingsWorkspace({
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-[#DCE3EC] bg-[#F8FAFC] text-[#001F49]">
-                    <th className="w-20 px-3 py-2.5 font-bold">Time</th>
+                    <th
+                      scope="col"
+                      className="sticky left-0 z-20 w-20 min-w-[80px] border-r border-[#DCE3EC] bg-[#F8FAFC] px-3 py-2.5 font-bold"
+                    >
+                      Time
+                    </th>
                     {visibleCourts.map((c) => (
-                      <th key={c.id} className="min-w-[160px] px-3 py-2.5 font-bold">
+                      <th
+                        key={c.id}
+                        scope="col"
+                        className="min-w-[210px] border-r border-[#E2E8F0] px-3 py-2.5 font-bold last:border-r-0"
+                      >
                         {c.name}
                         {!c.isActive && (
                           <span className="ml-1.5 rounded bg-slate-200 px-1.5 py-0.5 text-[10px]">
@@ -519,16 +638,18 @@ export function BookingsWorkspace({
 
                     return (
                       <tr key={hour}>
-                        <td className="px-3 py-3 align-top font-semibold text-slate-600">
+                        <td className="sticky left-0 z-10 w-20 min-w-[80px] border-r border-[#DCE3EC] bg-white px-3 py-3 align-top font-semibold text-slate-600">
                           {slotStartDt.toFormat("h a")}
                         </td>
                         {visibleCourts.map((court) => {
-                          const cellBookings = data.bookings.filter(
+                          const cellBookings = filteredDayBookings.filter(
                             (b) =>
                               b.courtId === court.id &&
-                              new Date(b.startsAtIso).getTime() < slotEndMs &&
-                              new Date(b.endsAtIso).getTime() > slotStartMs &&
-                              !["DECLINED", "CANCELLED", "EXPIRED"].includes(b.status),
+                              b.ranges.some(
+                                (r) =>
+                                  new Date(r.startIso).getTime() < slotEndMs &&
+                                  new Date(r.endIso).getTime() > slotStartMs,
+                              ),
                           );
                           const cellBlocks = data.blocks.filter(
                             (bl) =>
@@ -538,26 +659,39 @@ export function BookingsWorkspace({
                           );
 
                           return (
-                            <td key={court.id} className="px-2 py-1.5 align-top">
+                            <td
+                              key={court.id}
+                              className="min-w-[210px] border-r border-[#E2E8F0] px-2 py-1.5 align-top last:border-r-0"
+                            >
                               <div className="space-y-1.5">
                                 {cellBookings.map((b) => {
                                   const isAwaiting = b.status === "AWAITING_PAYMENT_PROOF";
                                   const isPending = b.status === "PENDING";
                                   const isConfirmed = b.status === "CONFIRMED";
+                                  const isTerminated =
+                                    b.status === "DECLINED" ||
+                                    b.status === "CANCELLED" ||
+                                    b.status === "EXPIRED";
                                   const cardTone = isConfirmed
                                     ? "bg-[#00766B] text-white"
                                     : isPending
                                       ? "border border-amber-400 bg-amber-100 text-amber-950"
                                       : isAwaiting
                                         ? "border border-indigo-300 bg-indigo-100 text-indigo-950"
-                                        : "bg-[#001F49] text-white";
+                                        : isTerminated
+                                          ? "border border-slate-300 bg-slate-100 text-slate-800"
+                                          : "bg-[#001F49] text-white";
+                                  const matchRing =
+                                    trimmedSearch.length > 0
+                                      ? "ring-2 ring-[#00A99A] ring-offset-1"
+                                      : "";
 
                                   return (
                                     <button
                                       key={b.id}
                                       type="button"
                                       onClick={() => setSelectedBookingId(b.id)}
-                                      className={`w-full rounded-lg px-2.5 py-2 text-left transition hover:opacity-95 ${cardTone}`}
+                                      className={`w-full rounded-lg px-2.5 py-2 text-left transition hover:opacity-95 ${cardTone} ${matchRing}`}
                                     >
                                       <div className="flex items-center justify-between gap-1 font-bold">
                                         <span className="truncate">{b.customerName}</span>
@@ -566,7 +700,7 @@ export function BookingsWorkspace({
                                         </span>
                                       </div>
                                       <div className="mt-0.5 text-[11px] opacity-95">
-                                        {formatClientTimeRange(b.startsAtIso, b.endsAtIso, tz)} •{" "}
+                                        {formatBookingSummaryTime(b, tz)} •{" "}
                                         {isAwaiting
                                           ? "Awaiting receipt"
                                           : isPending
@@ -576,18 +710,27 @@ export function BookingsWorkspace({
                                     </button>
                                   );
                                 })}
-                                {cellBlocks.map((bl) => (
-                                  <div
-                                    key={bl.id}
-                                    className="rounded-lg border border-slate-300 bg-slate-200 px-2.5 py-2 text-slate-800"
-                                  >
-                                    <div className="flex items-center gap-1 font-bold">
-                                      <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
-                                      <span>Blocked</span>
+                                {cellBlocks.map((bl) => {
+                                  const blockMatch =
+                                    trimmedSearch.length === 0 ||
+                                    `${bl.courtName} ${bl.reason}`
+                                      .toLowerCase()
+                                      .includes(trimmedSearch.toLowerCase());
+                                  return (
+                                    <div
+                                      key={bl.id}
+                                      className={`rounded-lg border border-slate-300 bg-slate-200 px-2.5 py-2 text-slate-800 ${
+                                        blockMatch ? "" : "opacity-45"
+                                      }`}
+                                    >
+                                      <div className="flex items-center gap-1 font-bold">
+                                        <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+                                        <span>Blocked</span>
+                                      </div>
+                                      <div className="mt-0.5 text-[11px]">{bl.reason}</div>
                                     </div>
-                                    <div className="mt-0.5 text-[11px]">{bl.reason}</div>
-                                  </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                             </td>
                           );
@@ -604,7 +747,7 @@ export function BookingsWorkspace({
           {view === "week" && (
             <div className="mt-5 hidden space-y-3 md:block">
               {Array.from({ length: 7 }, (_, i) => addDaysLocal(date, i, tz)).map((dayStr) => {
-                const dayItems = data.bookings.filter(
+                const dayItems = filteredBookings.filter(
                   (b) =>
                     DateTime.fromISO(b.startsAtIso, { zone: "utc" }).setZone(tz).toISODate() ===
                     dayStr,
@@ -616,7 +759,11 @@ export function BookingsWorkspace({
                       {dayItems.length} booking{dayItems.length === 1 ? "" : "s"})
                     </h3>
                     {dayItems.length === 0 ? (
-                      <p className="mt-1 text-xs text-slate-500">No bookings scheduled.</p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {trimmedSearch.length > 0
+                          ? "No matching bookings."
+                          : "No bookings scheduled."}
+                      </p>
                     ) : (
                       <div className="mt-2 grid grid-cols-1 gap-2 lg:grid-cols-2">
                         {dayItems.map((b) => (
@@ -624,7 +771,9 @@ export function BookingsWorkspace({
                             key={b.id}
                             type="button"
                             onClick={() => setSelectedBookingId(b.id)}
-                            className="flex items-center justify-between gap-2 rounded-lg border border-[#DCE3EC] bg-slate-50 p-2.5 text-left text-xs hover:border-[#00766B]"
+                            className={`flex items-center justify-between gap-2 rounded-lg border border-[#DCE3EC] bg-slate-50 p-2.5 text-left text-xs hover:border-[#00766B] ${
+                              trimmedSearch.length > 0 ? "ring-2 ring-[#00A99A] ring-offset-1" : ""
+                            }`}
                           >
                             <div>
                               <span className="font-bold text-[#001F49]">{b.customerName}</span>
@@ -635,7 +784,7 @@ export function BookingsWorkspace({
                               )}{" "}
                               • {b.courtName}
                               <div className="text-slate-600">
-                                {formatClientTimeRange(b.startsAtIso, b.endsAtIso, tz)}
+                                {formatBookingSummaryTime(b, tz)}
                               </div>
                             </div>
                             <StatusBadge status={b.status} size="sm" />
@@ -651,18 +800,22 @@ export function BookingsWorkspace({
 
           {/* Mobile Date-Filtered Agenda View (PRD §4) */}
           <div className="mt-4 space-y-2.5 md:hidden">
-            {data.bookings.length === 0 && data.blocks.length === 0 ? (
+            {filteredBookings.length === 0 && filteredMobileBlocks.length === 0 ? (
               <div className="rounded-xl border border-[#DCE3EC] bg-slate-50 p-4 text-center text-sm text-slate-600">
-                No bookings or blocks for {date}.
+                {trimmedSearch.length > 0
+                  ? `No bookings match "${trimmedSearch}" for ${date}.`
+                  : `No bookings or blocks for ${date}.`}
               </div>
             ) : (
               <>
-                {data.bookings.map((b) => (
+                {filteredBookings.map((b) => (
                   <button
                     key={b.id}
                     type="button"
                     onClick={() => setSelectedBookingId(b.id)}
-                    className="flex w-full flex-col gap-1.5 rounded-xl border border-[#DCE3EC] bg-slate-50 p-3.5 text-left"
+                    className={`flex w-full flex-col gap-1.5 rounded-xl border border-[#DCE3EC] bg-slate-50 p-3.5 text-left ${
+                      trimmedSearch.length > 0 ? "ring-2 ring-[#00A99A] ring-offset-1" : ""
+                    }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-xs font-bold text-[#001F49]">
@@ -679,11 +832,11 @@ export function BookingsWorkspace({
                       )}
                     </div>
                     <div className="text-xs text-slate-700">
-                      {b.courtName} • {formatClientTimeRange(b.startsAtIso, b.endsAtIso, tz)}
+                      {b.courtName} • {formatBookingSummaryTime(b, tz)}
                     </div>
                   </button>
                 ))}
-                {data.blocks.map((bl) => (
+                {filteredMobileBlocks.map((bl) => (
                   <div
                     key={bl.id}
                     className="rounded-xl border border-slate-300 bg-slate-100 p-3.5 text-xs text-slate-800"
@@ -726,7 +879,7 @@ export function BookingsWorkspace({
         {/* Right Panel: Pending Requests Queue Ordered by Nearest Expiry */}
         <aside
           aria-label="Pending requests queue"
-          className="rounded-2xl border border-[#DCE3EC] bg-white p-4 shadow-sm sm:p-5 xl:col-span-4"
+          className="min-w-0 rounded-2xl border border-[#DCE3EC] bg-white p-4 shadow-sm sm:p-5 xl:col-span-4"
         >
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-lg font-extrabold text-[#001F49]">Pending requests</h2>
@@ -770,7 +923,7 @@ export function BookingsWorkspace({
                       {item.courtName} • {formatClientVenueDate(item.startsAtIso, tz)}
                     </p>
                     <p className="mt-0.5 text-xs text-slate-700">
-                      {formatClientTimeRange(item.startsAtIso, item.endsAtIso, tz)}
+                      {formatBookingSummaryTime(item, tz)}
                     </p>
                     {item.expiresAtIso && (
                       <p className="mt-1.5 flex items-center gap-1 text-xs font-bold text-amber-800">
@@ -905,9 +1058,6 @@ export function BookingsWorkspace({
         <BookingDetailModal
           bookingId={selectedBookingId}
           timezone={tz}
-          slotIntervalMinutes={data.venue.slotIntervalMinutes}
-          minDurationMinutes={data.venue.minDurationMinutes}
-          maxDurationMinutes={data.venue.maxDurationMinutes}
           courts={data.courts}
           serverNowIso={data.serverNowIso}
           onClose={() => setSelectedBookingId(null)}
@@ -920,9 +1070,6 @@ export function BookingsWorkspace({
         <ManualBookingModal
           defaultDate={date}
           timezone={tz}
-          slotIntervalMinutes={data.venue.slotIntervalMinutes}
-          minDurationMinutes={data.venue.minDurationMinutes}
-          maxDurationMinutes={data.venue.maxDurationMinutes}
           courts={data.courts}
           onClose={() => setShowManualModal(false)}
           onCreated={() => void fetchBookings()}

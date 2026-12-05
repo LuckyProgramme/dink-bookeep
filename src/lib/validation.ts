@@ -51,16 +51,26 @@ export const contactInputSchema = z.object({
     .refine((val) => /^[\d\s\-().+]+$/.test(val), "Mobile number contains invalid characters."),
 });
 
+export const slotTimestampSchema = z
+  .string()
+  .trim()
+  .min(10, "Invalid slot timestamp.")
+  .max(64, "Invalid slot timestamp.");
+
 export const createGuestBookingSchema = contactInputSchema.extend({
   courtId: uuidSchema,
-  startsAt: z.string().datetime({ offset: true, message: "Valid start timestamp is required." }),
-  durationMinutes: z.number().int().positive(),
+  slots: z
+    .array(slotTimestampSchema)
+    .min(1, "Select at least one time slot.")
+    .max(48, "Too many time slots selected."),
 });
 
 export const createManualBookingSchema = contactInputSchema.extend({
   courtId: uuidSchema,
-  startsAt: z.string().datetime({ offset: true, message: "Valid start timestamp is required." }),
-  durationMinutes: z.number().int().positive(),
+  slots: z
+    .array(slotTimestampSchema)
+    .min(1, "Select at least one time slot.")
+    .max(48, "Too many time slots selected."),
 });
 
 export const cancelRequestSchema = z.object({
@@ -107,8 +117,10 @@ export const adminDeclineCancelSchema = z.object({
 export const adminRescheduleSchema = z.object({
   rowVersion: z.number().int().positive(),
   courtId: uuidSchema,
-  startsAt: z.string().datetime({ offset: true }),
-  durationMinutes: z.number().int().positive(),
+  slots: z
+    .array(slotTimestampSchema)
+    .min(1, "Select at least one time slot.")
+    .max(48, "Too many time slots selected."),
   reason: z
     .string()
     .trim()
@@ -180,9 +192,12 @@ export const updateVenueSettingsSchema = z.object({
   rowVersion: z.number().int().positive(),
   name: z.string().trim().min(2).max(120),
   timezone: z.string().trim().min(3).max(64),
-  slotIntervalMinutes: z.number().int().refine((v) => v === 60 || v === 30, "Slot interval must be 30 or 60 minutes."),
-  minDurationMinutes: z.number().int().min(30).max(240),
-  maxDurationMinutes: z.number().int().min(30).max(480),
+  maxSlotsPerBooking: z
+    .number({ error: "Max time slots per booking must be a whole number >= 1." })
+    .int("Max time slots per booking must be a whole number.")
+    .min(1, "Max time slots per booking must be at least 1.")
+    .max(10000, "Max time slots per booking is too large.")
+    .nullable(),
   bookingWindowDays: z.number().int().min(1).max(365),
   minNoticeMinutes: z.number().int().min(0).max(1440),
   holdDurationMinutes: z.number().int().min(5).max(240),
