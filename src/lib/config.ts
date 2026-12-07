@@ -37,6 +37,26 @@ export function getEnv() {
         "TOKEN_ENCRYPTION_KEY must be configured with a 64-character hex secret in production.",
       );
     }
+
+    const rawAppBaseUrl = process.env.APP_BASE_URL?.trim() ?? "";
+    if (
+      rawAppBaseUrl.includes("YOUR-VERCEL-DOMAIN") ||
+      rawAppBaseUrl.includes("yourdomain.com")
+    ) {
+      throw new Error(
+        "APP_BASE_URL must be updated from its placeholder value in production.",
+      );
+    }
+
+    const configuredEmailProvider = (process.env.EMAIL_PROVIDER ?? "smtp").trim().toLowerCase();
+    if (configuredEmailProvider === "resend") {
+      const rawResendKey = process.env.RESEND_API_KEY?.trim() ?? "";
+      if (!rawResendKey || rawResendKey.startsWith("re_REPLACE_WITH_")) {
+        throw new Error(
+          "RESEND_API_KEY must be configured with a valid Resend API key in production.",
+        );
+      }
+    }
   }
 
   const databaseUrl =
@@ -71,12 +91,16 @@ export function getEnv() {
         ? false
         : process.env.VERCEL === "1";
 
+  const isVercel = process.env.VERCEL === "1";
+
   const parsedStaleSeconds = process.env.WORKER_HEARTBEAT_STALE_SECONDS
     ? Number(process.env.WORKER_HEARTBEAT_STALE_SECONDS)
     : NaN;
   const workerHeartbeatStaleSeconds = Number.isFinite(parsedStaleSeconds)
     ? Math.max(30, Math.floor(parsedStaleSeconds))
-    : 90;
+    : isVercel
+      ? 2400
+      : 90;
 
   return {
     nodeEnv: process.env.NODE_ENV ?? "development",
@@ -122,6 +146,7 @@ export function getEnv() {
     ),
     workerMaxAttempts: Math.max(1, Number(process.env.WORKER_MAX_ATTEMPTS ?? "5")),
     workerRetryBaseMs: Math.max(500, Number(process.env.WORKER_RETRY_BASE_MS ?? "5000")),
+    isVercel,
     inlineOutboxFlush,
     workerHeartbeatStaleSeconds,
     dockerPostgresContainer: process.env.DOCKER_POSTGRES_CONTAINER ?? "dinkvision-postgres",
