@@ -48,6 +48,11 @@ export interface OverviewInitialData {
       outboxBacklogAlert: boolean;
       retentionConfigured: boolean;
     };
+    workerRuntime: {
+      mode: "vercel-cron" | "local-worker";
+      inlineOutboxFlush: boolean;
+      staleThresholdSeconds: number;
+    };
     workers: Array<{
       workerName: string;
       lastBeatAtIso: string;
@@ -173,7 +178,10 @@ export function OverviewWorkspace({ initialData }: { initialData: OverviewInitia
   );
 
   const workerMissingOrStale =
-    data.overview.workers.length === 0 || data.overview.workers.some((w) => w.stale);
+    data.overview.workers.length === 0 ||
+    data.overview.workers.some((w) => w.stale || w.status !== "OK");
+  const latestWorkerBeatIso = data.overview.workers[0]?.lastBeatAtIso ?? null;
+  const isVercelCron = data.overview.workerRuntime.mode === "vercel-cron";
 
   return (
     <div className="space-y-6">
@@ -235,8 +243,29 @@ export function OverviewWorkspace({ initialData }: { initialData: OverviewInitia
             <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
             <div>
               <strong>Background worker heartbeat stale or inactive.</strong> Reads and writes still
-              enforce pending expiry inline, while automatic email delivery and background sweeps
-              require <code className="font-mono text-xs">npm run worker</code> running.
+              enforce pending expiry inline
+              {isVercelCron ? (
+                <>
+                  {data.overview.workerRuntime.inlineOutboxFlush
+                    ? " and automatic email delivery runs inline after mutations"
+                    : ""}
+                  . Background sweeps run on the Vercel schedule (
+                  <code className="font-mono text-xs">/api/cron/worker</code>); check Vercel
+                  Schedules and <code className="font-mono text-xs">CRON_SECRET</code> if no recent
+                  run appears.
+                </>
+              ) : (
+                <>
+                  , while automatic email delivery and background sweeps require{" "}
+                  <code className="font-mono text-xs">npm run worker</code> running.
+                </>
+              )}
+              {latestWorkerBeatIso && (
+                <>
+                  {" "}
+                  Last heartbeat: {formatClientVenueDateTime(latestWorkerBeatIso, tz)}.
+                </>
+              )}
             </div>
           </div>
         )}

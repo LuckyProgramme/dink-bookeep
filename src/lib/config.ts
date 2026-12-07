@@ -91,12 +91,16 @@ export function getEnv() {
         ? false
         : process.env.VERCEL === "1";
 
+  const isVercel = process.env.VERCEL === "1";
+
   const parsedStaleSeconds = process.env.WORKER_HEARTBEAT_STALE_SECONDS
     ? Number(process.env.WORKER_HEARTBEAT_STALE_SECONDS)
     : NaN;
   const workerHeartbeatStaleSeconds = Number.isFinite(parsedStaleSeconds)
     ? Math.max(30, Math.floor(parsedStaleSeconds))
-    : 90;
+    : isVercel
+      ? 2400
+      : 90;
 
   return {
     nodeEnv: process.env.NODE_ENV ?? "development",
@@ -142,6 +146,7 @@ export function getEnv() {
     ),
     workerMaxAttempts: Math.max(1, Number(process.env.WORKER_MAX_ATTEMPTS ?? "5")),
     workerRetryBaseMs: Math.max(500, Number(process.env.WORKER_RETRY_BASE_MS ?? "5000")),
+    isVercel,
     inlineOutboxFlush,
     workerHeartbeatStaleSeconds,
     dockerPostgresContainer: process.env.DOCKER_POSTGRES_CONTAINER ?? "dinkvision-postgres",

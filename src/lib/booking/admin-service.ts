@@ -1601,7 +1601,8 @@ export async function getAdminOverview(pool: Pool = getPool(), nowOverride?: Dat
     ? Math.max(0, Math.floor((now.getTime() - row.oldest_pending_outbox.getTime()) / 1000))
     : 0;
 
-  const staleThresholdMs = getEnv().workerHeartbeatStaleSeconds * 1000;
+  const env = getEnv();
+  const staleThresholdMs = env.workerHeartbeatStaleSeconds * 1000;
 
   return {
     venue,
@@ -1617,6 +1618,11 @@ export async function getAdminOverview(pool: Pool = getPool(), nowOverride?: Dat
       oldestPendingOutboxAgeSeconds: oldestPendingAgeSeconds,
       outboxBacklogAlert: oldestPendingAgeSeconds > 300,
       retentionConfigured: venue.retentionDays >= 1,
+    },
+    workerRuntime: {
+      mode: env.isVercel ? ("vercel-cron" as const) : ("local-worker" as const),
+      inlineOutboxFlush: env.inlineOutboxFlush,
+      staleThresholdSeconds: env.workerHeartbeatStaleSeconds,
     },
     workers: workerRes.rows.map((w) => ({
       workerName: w.worker_name,
