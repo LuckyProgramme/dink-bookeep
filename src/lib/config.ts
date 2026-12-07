@@ -15,6 +15,30 @@ export const PRD_DEFAULTS = {
 } as const;
 
 export function getEnv() {
+  const isProdRuntime =
+    process.env.VERCEL_ENV === "production" &&
+    process.env.NEXT_PHASE !== "phase-production-build";
+
+  if (isProdRuntime) {
+    const rawDbUrl = process.env.DATABASE_URL?.trim() ?? "";
+    if (
+      !rawDbUrl ||
+      rawDbUrl.includes("YOUR_PROJECT_REF") ||
+      rawDbUrl.includes("YOUR_DB_PASSWORD")
+    ) {
+      throw new Error(
+        "DATABASE_URL must be configured with a valid production database connection string.",
+      );
+    }
+
+    const rawTokenKey = process.env.TOKEN_ENCRYPTION_KEY?.trim() ?? "";
+    if (!rawTokenKey || rawTokenKey.startsWith("REPLACE_WITH_")) {
+      throw new Error(
+        "TOKEN_ENCRYPTION_KEY must be configured with a 64-character hex secret in production.",
+      );
+    }
+  }
+
   const databaseUrl =
     process.env.DATABASE_URL ??
     "postgresql://dinkvision:dinkvision_local_dev@localhost:54329/dinkvision_dev";
@@ -38,6 +62,21 @@ export function getEnv() {
 
   const pgSsl = (process.env.PG_SSL ?? "auto").trim().toLowerCase();
   const cronSecret = (process.env.CRON_SECRET ?? "").trim();
+
+  const rawInlineFlush = process.env.INLINE_OUTBOX_FLUSH?.trim().toLowerCase();
+  const inlineOutboxFlush =
+    rawInlineFlush === "true" || rawInlineFlush === "1"
+      ? true
+      : rawInlineFlush === "false" || rawInlineFlush === "0"
+        ? false
+        : process.env.VERCEL === "1";
+
+  const parsedStaleSeconds = process.env.WORKER_HEARTBEAT_STALE_SECONDS
+    ? Number(process.env.WORKER_HEARTBEAT_STALE_SECONDS)
+    : NaN;
+  const workerHeartbeatStaleSeconds = Number.isFinite(parsedStaleSeconds)
+    ? Math.max(30, Math.floor(parsedStaleSeconds))
+    : 90;
 
   return {
     nodeEnv: process.env.NODE_ENV ?? "development",
@@ -83,6 +122,8 @@ export function getEnv() {
     ),
     workerMaxAttempts: Math.max(1, Number(process.env.WORKER_MAX_ATTEMPTS ?? "5")),
     workerRetryBaseMs: Math.max(500, Number(process.env.WORKER_RETRY_BASE_MS ?? "5000")),
+    inlineOutboxFlush,
+    workerHeartbeatStaleSeconds,
     dockerPostgresContainer: process.env.DOCKER_POSTGRES_CONTAINER ?? "dinkvision-postgres",
     postgresAdminUser: process.env.POSTGRES_ADMIN_USER ?? "dinkvision",
   };

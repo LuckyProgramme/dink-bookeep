@@ -12,6 +12,7 @@ build/
 .env
 .env.local
 .env.*.local
+.env.vercel
 
 # Testing & logs
 playwright-report/
@@ -31,11 +32,11 @@ Thumbs.db
 
 # Ignored project files and directories
 DinkVision_Booking_PRD (1).pdf
+Future improvement/
 automated testing/
-docs/USER_AND_ADMIN_GUIDE.md
+docker/postgres/
+docs/
 public/unfinished.md
-supabase/migrations/0005_multi_slot_bookings.sql
-tests/e2e/cross-browser.spec.ts
-tests/regression/supabase-vercel-config.test.ts
-tests/unit/
+supabase/migrations/
+tests/
 user testing/

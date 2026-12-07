@@ -48,10 +48,12 @@ export async function POST(req: NextRequest) {
 }
 
 export async function DELETE() {
+  const isProdHttps = getEnv().appBaseUrl.startsWith("https://");
   const res = jsonNoStore({ ok: true });
   res.cookies.set(PRD_DEFAULTS.bookingSessionCookieName, "", {
     httpOnly: true,
     sameSite: "lax",
+    secure: isProdHttps,
     path: "/",
     maxAge: 0,
   });

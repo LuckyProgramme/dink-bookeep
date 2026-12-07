@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["sin1"],
+  "schedules": {
+    "dinkvision-worker": {
+      "schedule": "*/15 * * * *",
+      "timezone": "Asia/Manila",
+      "jitter": 15,
+      "path": "/api/cron/worker",
+      "requestMethod": "GET"
+    }
+  }
+}

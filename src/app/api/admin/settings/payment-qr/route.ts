@@ -26,7 +26,7 @@ export async function POST(req: NextRequest) {
       throw new ValidationError("Please choose a payment QR image (PNG, JPEG, or WEBP).");
     }
     if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
-      throw new ValidationError("Payment QR image must be 5 MB or smaller.");
+      throw new ValidationError("Payment QR image must be 4 MB or smaller.");
     }
 
     const buffer = Buffer.from(await file.arrayBuffer());

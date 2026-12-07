@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { ValidationError } from "./errors";
 
-export const MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
+export const MAX_IMAGE_UPLOAD_BYTES = 4 * 1024 * 1024; // 4 MB (safely under Vercel's 4.5 MB serverless payload limit)
 
 export type AllowedImageMime = "image/png" | "image/jpeg" | "image/webp";
 
@@ -65,7 +65,7 @@ export function validateImageBuffer(
     throw new ValidationError("Please select an image file to upload.");
   }
   if (buffer.length > MAX_IMAGE_UPLOAD_BYTES) {
-    throw new ValidationError("Image file must be 5 MB or smaller.");
+    throw new ValidationError("Image file must be 4 MB or smaller.");
   }
 
   const mimeType = detectAllowedImageMime(buffer);

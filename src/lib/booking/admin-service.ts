@@ -1601,6 +1601,8 @@ export async function getAdminOverview(pool: Pool = getPool(), nowOverride?: Dat
     ? Math.max(0, Math.floor((now.getTime() - row.oldest_pending_outbox.getTime()) / 1000))
     : 0;
 
+  const staleThresholdMs = getEnv().workerHeartbeatStaleSeconds * 1000;
+
   return {
     venue,
     retention,
@@ -1619,7 +1621,7 @@ export async function getAdminOverview(pool: Pool = getPool(), nowOverride?: Dat
     workers: workerRes.rows.map((w) => ({
       workerName: w.worker_name,
       lastBeatAtIso: w.last_beat_at.toISOString(),
-      stale: now.getTime() - w.last_beat_at.getTime() > 90_000,
+      stale: now.getTime() - w.last_beat_at.getTime() > staleThresholdMs,
       status: w.status,
       details: w.details,
     })),

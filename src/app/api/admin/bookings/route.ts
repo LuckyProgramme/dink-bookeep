@@ -3,6 +3,7 @@ import { getPool } from "@/lib/db";
 import { jsonNoStore, toApiErrorResponse } from "@/lib/errors";
 import { requireAdminSession } from "@/lib/auth/admin";
 import { createManualBooking, getAdminBookingsView } from "@/lib/booking/admin-service";
+import { scheduleOutboxFlush } from "@/lib/email/flush";
 import { getPrimaryVenue } from "@/lib/booking/policy";
 import { getServerNow, getVenueLocalDateStr } from "@/lib/time";
 import { createManualBookingSchema, localDateSchema, uuidSchema } from "@/lib/validation";
@@ -44,6 +45,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const parsed = createManualBookingSchema.parse(body);
     const result = await createManualBooking(getPool(), admin, parsed);
+    scheduleOutboxFlush();
     return jsonNoStore(result, { status: 201 });
   } catch (err) {
     return toApiErrorResponse(err);

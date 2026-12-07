@@ -29,7 +29,7 @@ import {
 import { ReceiptLightboxModal } from "@/components/shared/ReceiptLightboxModal";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -220,7 +220,7 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
       return;
     }
     if (file.size > MAX_UPLOAD_BYTES) {
-      setUploadError("Receipt image must be 5 MB or smaller.");
+      setUploadError("Receipt image must be 4 MB or smaller.");
       clearSelectedFile();
       return;
     }
@@ -715,7 +715,7 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
                   htmlFor="dv-receipt-file"
                   className="block text-sm font-bold text-[#001F49]"
                 >
-                  Receipt screenshot (PNG, JPEG, or WEBP, max 5 MB)
+                  Receipt screenshot (PNG, JPEG, or WEBP, max 4 MB)
                 </label>
                 <input
                   ref={fileInputRef}

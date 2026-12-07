@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { PRD_DEFAULTS } from "@/lib/config";
+import { PRD_DEFAULTS, getEnv } from "@/lib/config";
 import { getPool } from "@/lib/db";
 import { jsonNoStore, toApiErrorResponse } from "@/lib/errors";
 import {
@@ -17,16 +17,19 @@ export async function POST(req: NextRequest) {
       await revokeAdminSessionByToken(getPool(), token);
     }
 
+    const isProdHttps = getEnv().appBaseUrl.startsWith("https://");
     const res = jsonNoStore({ ok: true });
     res.cookies.set(PRD_DEFAULTS.adminSessionCookieName, "", {
       httpOnly: true,
       sameSite: "lax",
+      secure: isProdHttps,
       path: "/",
       maxAge: 0,
     });
     res.cookies.set(PRD_DEFAULTS.adminCsrfCookieName, "", {
       httpOnly: false,
       sameSite: "lax",
+      secure: isProdHttps,
       path: "/",
       maxAge: 0,
     });
