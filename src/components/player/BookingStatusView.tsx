@@ -26,10 +26,12 @@ import {
   formatCountdownMs,
   formatTotalHoursLabel,
 } from "@/lib/client/format";
+import { compressReceiptImage } from "@/lib/client/image-compress";
 import { ReceiptLightboxModal } from "@/components/shared/ReceiptLightboxModal";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+const MAX_PRECOMPRESS_BYTES = 15 * 1024 * 1024;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -219,8 +221,8 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
       clearSelectedFile();
       return;
     }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setUploadError("Receipt image must be 4 MB or smaller.");
+    if (file.size > MAX_PRECOMPRESS_BYTES) {
+      setUploadError("Receipt image is too large to process (max 15 MB before compression).");
       clearSelectedFile();
       return;
     }
@@ -240,8 +242,14 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
 
     setUploadingReceipt(true);
     try {
+      const fileToUpload = await compressReceiptImage(selectedFile);
+      if (fileToUpload.size > MAX_UPLOAD_BYTES) {
+        setUploadError("Receipt image must be 4 MB or smaller.");
+        return;
+      }
+
       const formData = new FormData();
-      formData.append("file", selectedFile);
+      formData.append("file", fileToUpload);
       if (paymentReference.trim()) {
         formData.append("paymentReference", paymentReference.trim());
       }
@@ -715,7 +723,7 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
                   htmlFor="dv-receipt-file"
                   className="block text-sm font-bold text-[#001F49]"
                 >
-                  Receipt screenshot (PNG, JPEG, or WEBP, max 4 MB)
+                  Receipt screenshot (PNG, JPEG, or WEBP; auto-optimized, max 4 MB uploaded)
                 </label>
                 <input
                   ref={fileInputRef}

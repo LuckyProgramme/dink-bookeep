@@ -37,6 +37,26 @@ export function getEnv() {
         "TOKEN_ENCRYPTION_KEY must be configured with a 64-character hex secret in production.",
       );
     }
+
+    const rawAppBaseUrl = process.env.APP_BASE_URL?.trim() ?? "";
+    if (
+      rawAppBaseUrl.includes("YOUR-VERCEL-DOMAIN") ||
+      rawAppBaseUrl.includes("yourdomain.com")
+    ) {
+      throw new Error(
+        "APP_BASE_URL must be updated from its placeholder value in production.",
+      );
+    }
+
+    const configuredEmailProvider = (process.env.EMAIL_PROVIDER ?? "smtp").trim().toLowerCase();
+    if (configuredEmailProvider === "resend") {
+      const rawResendKey = process.env.RESEND_API_KEY?.trim() ?? "";
+      if (!rawResendKey || rawResendKey.startsWith("re_REPLACE_WITH_")) {
+        throw new Error(
+          "RESEND_API_KEY must be configured with a valid Resend API key in production.",
+        );
+      }
+    }
   }
 
   const databaseUrl =

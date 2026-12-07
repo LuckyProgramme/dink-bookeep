@@ -24,6 +24,7 @@
     "admin:reset-password": "tsx scripts/admin-cli.ts reset-password",
     "retention:run": "tsx scripts/retention-cli.ts",
     "db:backup": "tsx scripts/backup-db.ts",
+    "db:backup:remote": "tsx scripts/backup-db.ts --remote",
     "db:restore": "tsx scripts/restore-db.ts",
     "test:regression": "vitest run",
     "test:e2e": "playwright test",
