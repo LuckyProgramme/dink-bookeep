@@ -2,6 +2,9 @@
   "name": "dinkvision-court-booking",
   "version": "1.0.0",
   "private": true,
+  "engines": {
+    "node": "24.x"
+  },
   "description": "DinkVision Court Booking — One-venue multi-court pickleball booking & admin application",
   "scripts": {
     "dev": "next dev --webpack",
@@ -16,6 +19,7 @@
     "db:migrate:load": "tsx scripts/migrate.ts --load",
     "db:seed": "tsx scripts/seed.ts",
     "db:seed:load": "tsx scripts/seed-load.ts",
+    "db:bootstrap-prod": "tsx scripts/bootstrap-prod.ts",
     "admin:provision": "tsx scripts/admin-cli.ts provision",
     "admin:reset-password": "tsx scripts/admin-cli.ts reset-password",
     "retention:run": "tsx scripts/retention-cli.ts",

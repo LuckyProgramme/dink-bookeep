@@ -2,7 +2,7 @@
 
 One-venue, multi-court pickleball court reservation application built with Next.js, TypeScript, and PostgreSQL (Supabase-compatible SQL migrations), featuring guest court requests, temporary pending holds, authenticated staff management, durable email outbox processing, and database-enforced concurrency guarantees.
 
-> **Payment receipt step:** Submitting a booking creates a temporary `AWAITING_PAYMENT_PROOF` court hold. Players view venue payment instructions and the GCash QR code (`/gcash-reference.jpeg` by default, customizable in `/admin/settings`) on `/booking/status` and upload a receipt screenshot (PNG, JPEG, or WEBP up to 5 MB) to advance into **Pending approval**. Pricing/checkout calculations and payment gateway webhooks are intentionally excluded.
+> **Payment receipt step:** Submitting a booking creates a temporary `AWAITING_PAYMENT_PROOF` court hold. Players view venue payment instructions and the GCash QR code (`/gcash-reference.jpeg` by default, customizable in `/admin/settings`) on `/booking/status` and upload a receipt screenshot (PNG, JPEG, or WEBP up to 4 MB) to advance into **Pending approval**. Pricing/checkout calculations and payment gateway webhooks are intentionally excluded.
 
 ## Brand Assets Notice
 - Current wordmark files (`public/brand/dinkvision-wordmark.svg`, `public/brand/dinkvision-wordmark-dark.svg`) and facility images (`public/brand/hero-court.jpg`, `public/brand/court-01.jpg`, `public/brand/court-02.jpg`, `public/brand/court-03.jpg`) are **clearly documented temporary placeholders**.

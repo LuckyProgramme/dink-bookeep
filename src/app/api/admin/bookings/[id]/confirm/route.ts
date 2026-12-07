@@ -3,6 +3,7 @@ import { getPool } from "@/lib/db";
 import { jsonNoStore, toApiErrorResponse } from "@/lib/errors";
 import { requireAdminSession } from "@/lib/auth/admin";
 import { confirmPendingBooking } from "@/lib/booking/admin-service";
+import { scheduleOutboxFlush } from "@/lib/email/flush";
 import { adminConfirmSchema, uuidSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
@@ -25,6 +26,7 @@ export async function POST(
       undefined,
       overrideReason ? { overrideReason } : undefined,
     );
+    scheduleOutboxFlush();
     return jsonNoStore({ booking });
   } catch (err) {
     return toApiErrorResponse(err);

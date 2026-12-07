@@ -21,7 +21,7 @@ import type {
 import { adminFetch } from "@/lib/client/admin-api";
 import { formatClientVenueDateTime } from "@/lib/client/format";
 
-const MAX_QR_UPLOAD_BYTES = 5 * 1024 * 1024;
+const MAX_QR_UPLOAD_BYTES = 4 * 1024 * 1024;
 
 export function SettingsWorkspace({
   initialVenue,
@@ -206,7 +206,7 @@ export function SettingsWorkspace({
       return;
     }
     if (file.size === 0 || file.size > MAX_QR_UPLOAD_BYTES) {
-      setError("Payment QR image must be a non-empty PNG, JPEG, or WEBP up to 5 MB.");
+      setError("Payment QR image must be a non-empty PNG, JPEG, or WEBP up to 4 MB.");
       setQrFile(null);
       setQrPreviewUrl(null);
       if (qrInputRef.current) qrInputRef.current.value = "";
@@ -647,7 +647,7 @@ export function SettingsWorkspace({
           <form onSubmit={handleUploadQr} className="space-y-4 sm:col-span-8">
             <div>
               <label htmlFor="vs-payment-qr-file" className="block text-sm font-bold text-[#001F49]">
-                Upload custom payment QR image (PNG, JPEG, or WEBP, max 5 MB)
+                Upload custom payment QR image (PNG, JPEG, or WEBP, max 4 MB)
               </label>
               <input
                 ref={qrInputRef}

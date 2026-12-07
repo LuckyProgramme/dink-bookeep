@@ -4,6 +4,7 @@ import { getPool } from "@/lib/db";
 import { jsonNoStore, toApiErrorResponse } from "@/lib/errors";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { requestBookingCancellation } from "@/lib/booking/service";
+import { scheduleOutboxFlush } from "@/lib/email/flush";
 import { cancelRequestSchema } from "@/lib/validation";
 import { extractBookingToken } from "../status/route";
 
@@ -29,6 +30,7 @@ export async function POST(req: NextRequest) {
       parsed.note,
     );
 
+    scheduleOutboxFlush();
     return jsonNoStore({
       booking: statusView,
       alreadyRequested,

@@ -8,6 +8,7 @@ import {
   getPrivateBookingReceiptBinary,
   uploadBookingReceipt,
 } from "@/lib/booking/service";
+import { scheduleOutboxFlush } from "@/lib/email/flush";
 import { uuidSchema } from "@/lib/validation";
 import { extractBookingToken } from "../status/route";
 
@@ -69,7 +70,7 @@ export async function POST(req: NextRequest) {
       throw new ValidationError("Please choose a payment receipt image (PNG, JPEG, or WEBP).");
     }
     if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
-      throw new ValidationError("Receipt image must be 5 MB or smaller.");
+      throw new ValidationError("Receipt image must be 4 MB or smaller.");
     }
 
     const rawRef = formData.get("paymentReference");
@@ -90,6 +91,7 @@ export async function POST(req: NextRequest) {
       paymentReference,
     });
 
+    scheduleOutboxFlush();
     return jsonNoStore({ booking });
   } catch (err) {
     return toApiErrorResponse(err);

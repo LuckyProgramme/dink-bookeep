@@ -4,6 +4,7 @@ import { getPool } from "@/lib/db";
 import { AppError, ConflictError, jsonNoStore, toApiErrorResponse } from "@/lib/errors";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { createGuestBookingRequest } from "@/lib/booking/service";
+import { scheduleOutboxFlush } from "@/lib/email/flush";
 import { getPublicAvailability } from "@/lib/booking/availability";
 import { getPrimaryVenue } from "@/lib/booking/policy";
 import { parseSlotInputToUtc } from "@/lib/booking/slots";
@@ -40,6 +41,7 @@ export async function POST(req: NextRequest) {
           maxAge: PRD_DEFAULTS.privateTokenRetentionDaysAfterEnd * 86_400,
         });
       }
+      scheduleOutboxFlush();
       return res;
     } catch (err) {
       if (
