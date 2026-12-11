@@ -22,8 +22,10 @@ import {
   validateBookingSlotsAgainstPolicy,
 } from "./policy";
 import { getRetentionStatusSummary } from "./retention";
+import { calculateBookingPricing } from "./pricing";
 import { SLOT_DURATION_MINUTES, mergeSlotStartsIntoRanges } from "./slots";
 import type {
+  BookingCurrency,
   BookingReceiptSummary,
   BookingSource,
   BookingStatus,
@@ -47,6 +49,9 @@ interface BookingDbRow {
   starts_at: Date;
   ends_at: Date;
   slot_starts: Date[];
+  currency: BookingCurrency;
+  hourly_rate_php: number;
+  total_amount_php: number;
   status: BookingStatus;
   source: BookingSource;
   expires_at: Date | null;
@@ -59,6 +64,8 @@ interface BookingDbRow {
   row_version: number;
   created_at: Date;
   anonymized_at: Date | null;
+  privacy_consent_accepted_at: Date | null;
+  privacy_consent_version: string | null;
   receipt_id: string | null;
   receipt_filename: string | null;
   receipt_mime: AllowedImageMime | null;
@@ -87,6 +94,9 @@ function mapBookingRow(r: BookingDbRow): BookingSummaryAdmin {
     slotStartsIso,
     ranges,
     totalHours: slotStartsIso.length,
+    currency: r.currency,
+    hourlyRatePhp: r.hourly_rate_php,
+    totalAmountPhp: r.total_amount_php,
     status: r.status,
     source: r.source,
     expiresAtIso: r.expires_at ? r.expires_at.toISOString() : null,
@@ -101,6 +111,10 @@ function mapBookingRow(r: BookingDbRow): BookingSummaryAdmin {
     rowVersion: r.row_version,
     createdAtIso: r.created_at.toISOString(),
     anonymizedAtIso: r.anonymized_at ? r.anonymized_at.toISOString() : null,
+    privacyConsentAcceptedAtIso: r.privacy_consent_accepted_at
+      ? r.privacy_consent_accepted_at.toISOString()
+      : null,
+    privacyConsentVersion: r.privacy_consent_version,
     currentReceipt: r.receipt_id
       ? {
           id: r.receipt_id,
@@ -134,9 +148,11 @@ const BOOKING_SELECT_WITH_RECEIPT = `
   SELECT
     b.id, b.venue_id, b.court_id, c.name AS court_name, v.name AS venue_name, v.timezone,
     b.reference, b.customer_name, b.customer_email, b.customer_phone,
-    b.starts_at, b.ends_at, b.slot_starts, b.status, b.source, b.expires_at, b.checked_in_at,
+    b.starts_at, b.ends_at, b.slot_starts, b.currency, b.hourly_rate_php, b.total_amount_php,
+    b.status, b.source, b.expires_at, b.checked_in_at,
     b.cancellation_requested_at, b.cancellation_request_note, b.decision_reason,
     b.decided_at, b.policy_version, b.row_version, b.created_at, b.anonymized_at,
+    b.privacy_consent_accepted_at, b.privacy_consent_version,
     cr.id AS receipt_id, cr.original_filename AS receipt_filename,
     cr.mime_type AS receipt_mime, cr.size_bytes AS receipt_size_bytes,
     cr.payment_reference AS receipt_payment_reference,
@@ -210,6 +226,7 @@ export async function createManualBooking(
     const venue = await getPrimaryVenue(client);
     const {
       courtName,
+      courtHourlyRatePhp,
       slotStartsUtc,
       slotLocals,
       firstSlotStart,
@@ -222,6 +239,8 @@ export async function createManualBooking(
       mode: "ADMIN_MANUAL",
     });
 
+    const pricing = calculateBookingPricing(courtHourlyRatePhp, slotStartsUtc.length);
+
     const seqRes = await client.query<{ seq: string }>(
       `SELECT nextval('booking_reference_seq')::text AS seq`,
     );
@@ -230,8 +249,9 @@ export async function createManualBooking(
     const inserted = await client.query<{ id: string }>(
       `INSERT INTO bookings (
          venue_id, court_id, reference, customer_name, customer_email, customer_phone,
-         starts_at, ends_at, slot_starts, status, source, expires_at, decided_by_admin_id, decided_at, policy_version
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'CONFIRMED', 'ADMIN_MANUAL', NULL, $10, $11, $12)
+         starts_at, ends_at, slot_starts, currency, hourly_rate_php, total_amount_php,
+         status, source, expires_at, decided_by_admin_id, decided_at, policy_version
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'CONFIRMED', 'ADMIN_MANUAL', NULL, $13, $14, $15)
        RETURNING id`,
       [
         venue.id,
@@ -243,6 +263,9 @@ export async function createManualBooking(
         firstSlotStart,
         lastSlotEnd,
         slotStartsUtc,
+        pricing.currency,
+        pricing.hourlyRatePhp,
+        pricing.totalAmountPhp,
         admin.adminUserId,
         now,
         venue.policyVersion,
@@ -294,6 +317,9 @@ export async function createManualBooking(
         endsAt: lastSlotEnd.toISOString(),
         slots: slotLocals,
         totalHours: slotStartsUtc.length,
+        currency: pricing.currency,
+        hourlyRatePhp: pricing.hourlyRatePhp,
+        totalAmountPhp: pricing.totalAmountPhp,
         status: "CONFIRMED",
       },
     });
@@ -307,6 +333,9 @@ export async function createManualBooking(
       endsAtIso: lastSlotEnd.toISOString(),
       slotStartsIso,
       customerName: normalizedName,
+      currency: pricing.currency,
+      hourlyRatePhp: pricing.hourlyRatePhp,
+      totalAmountPhp: pricing.totalAmountPhp,
     };
 
     await client.query(
@@ -415,6 +444,9 @@ export async function confirmPendingBooking(
       endsAtIso: row.ends_at.toISOString(),
       slotStartsIso: row.slot_starts.map((d) => d.toISOString()),
       customerName: row.customer_name,
+      currency: row.currency,
+      hourlyRatePhp: row.hourly_rate_php,
+      totalAmountPhp: row.total_amount_php,
     };
 
     await client.query(
@@ -528,6 +560,9 @@ export async function requestReceiptReupload(
       expiresAtIso: newExpiresAt.toISOString(),
       reason: cleanReason,
       customerName: row.customer_name,
+      currency: row.currency,
+      hourlyRatePhp: row.hourly_rate_php,
+      totalAmountPhp: row.total_amount_php,
     };
 
     await client.query(
@@ -623,6 +658,9 @@ export async function declinePendingBooking(
       slotStartsIso: row.slot_starts.map((d) => d.toISOString()),
       reason: cleanReason,
       customerName: row.customer_name,
+      currency: row.currency,
+      hourlyRatePhp: row.hourly_rate_php,
+      totalAmountPhp: row.total_amount_php,
     };
 
     await client.query(
@@ -729,6 +767,9 @@ export async function cancelBooking(
       slotStartsIso: row.slot_starts.map((d) => d.toISOString()),
       reason: cleanReason,
       customerName: row.customer_name,
+      currency: row.currency,
+      hourlyRatePhp: row.hourly_rate_php,
+      totalAmountPhp: row.total_amount_php,
     };
 
     await client.query(
@@ -844,6 +885,12 @@ export async function rescheduleBooking(
       [bookingId, now],
     );
 
+    // Keep original booking's locked hourly rate; adjust total only if hour count changes
+    const lockedPricing = calculateBookingPricing(
+      afterExpiry.hourly_rate_php,
+      slotStartsUtc.length,
+    );
+
     const newVersion = afterExpiry.row_version + 1;
     await client.query(
       `UPDATE bookings
@@ -851,10 +898,11 @@ export async function rescheduleBooking(
            starts_at = $3,
            ends_at = $4,
            slot_starts = $5,
-           expires_at = $6,
-           decision_reason = $7,
-           row_version = $8,
-           updated_at = $9
+           total_amount_php = $6,
+           expires_at = $7,
+           decision_reason = $8,
+           row_version = $9,
+           updated_at = $10
        WHERE id = $1`,
       [
         bookingId,
@@ -862,6 +910,7 @@ export async function rescheduleBooking(
         newStartsAt,
         newEndsAt,
         slotStartsUtc,
+        lockedPricing.totalAmountPhp,
         newExpiresAt,
         cleanReason,
         newVersion,
@@ -912,6 +961,7 @@ export async function rescheduleBooking(
         startsAt: afterExpiry.starts_at.toISOString(),
         endsAt: afterExpiry.ends_at.toISOString(),
         slotStarts: afterExpiry.slot_starts.map((d) => d.toISOString()),
+        totalAmountPhp: afterExpiry.total_amount_php,
         expiresAt: afterExpiry.expires_at ? afterExpiry.expires_at.toISOString() : null,
       },
       newValue: {
@@ -921,6 +971,8 @@ export async function rescheduleBooking(
         endsAt: newEndsAt.toISOString(),
         slots: slotLocals,
         totalHours: slotStartsUtc.length,
+        hourlyRatePhp: lockedPricing.hourlyRatePhp,
+        totalAmountPhp: lockedPricing.totalAmountPhp,
         expiresAt: newExpiresAt ? newExpiresAt.toISOString() : null,
       },
       metadata: { reference: afterExpiry.reference },
@@ -937,6 +989,9 @@ export async function rescheduleBooking(
       expiresAtIso: newExpiresAt ? newExpiresAt.toISOString() : null,
       reason: cleanReason,
       customerName: afterExpiry.customer_name,
+      currency: afterExpiry.currency,
+      hourlyRatePhp: lockedPricing.hourlyRatePhp,
+      totalAmountPhp: lockedPricing.totalAmountPhp,
     };
 
     await client.query(
@@ -1238,10 +1293,11 @@ export async function getAdminBookingsView(
       id: string;
       name: string;
       surface_label: string;
+      hourly_rate_php: number;
       is_active: boolean;
       sort_order: number;
     }>(
-      `SELECT id, name, surface_label, is_active, sort_order
+      `SELECT id, name, surface_label, hourly_rate_php, is_active, sort_order
        FROM courts
        WHERE venue_id = $1
        ORDER BY sort_order ASC, name ASC`,
@@ -1412,6 +1468,7 @@ export async function getAdminBookingsView(
       id: c.id,
       name: c.name,
       surfaceLabel: c.surface_label,
+      hourlyRatePhp: c.hourly_rate_php,
       isActive: c.is_active,
     })),
     bookings: mappedBookings,

@@ -1,4 +1,7 @@
+import type { BookingCurrency } from "./pricing";
 import type { BookingTimeRange } from "./slots";
+
+export type { BookingCurrency } from "./pricing";
 
 export type BookingStatus =
   | "AWAITING_PAYMENT_PROOF"
@@ -62,6 +65,7 @@ export interface PublicCourtSummary {
   name: string;
   surfaceLabel: string;
   imageUrl: string | null;
+  hourlyRatePhp: number;
 }
 
 export interface AvailabilitySlot {
@@ -99,6 +103,7 @@ export interface PublicAvailabilityResponse {
     minNoticeMinutes: number;
     holdDurationMinutes: number;
     approvalServiceHoursNote: string;
+    retentionDays: number;
   };
   date: string;
   minDate: string;
@@ -122,6 +127,11 @@ export interface PrivateBookingStatusView {
   slotStartsIso: string[];
   ranges: BookingTimeRange[];
   totalHours: number;
+  currency: BookingCurrency;
+  hourlyRatePhp: number;
+  totalAmountPhp: number;
+  privacyConsentAcceptedAtIso: string | null;
+  privacyConsentVersion: string | null;
   expiresAtIso: string | null;
   checkedInAtIso: string | null;
   cancellationRequestedAtIso: string | null;
@@ -132,6 +142,7 @@ export interface PrivateBookingStatusView {
   currentReceipt: BookingReceiptSummary | null;
   receiptHistoryCount: number;
   canUploadReceipt: boolean;
+  canCancelImmediately: boolean;
   canRequestCancellation: boolean;
   serverNowIso: string;
 }
@@ -149,6 +160,9 @@ export interface BookingSummaryAdmin {
   slotStartsIso: string[];
   ranges: BookingTimeRange[];
   totalHours: number;
+  currency: BookingCurrency;
+  hourlyRatePhp: number;
+  totalAmountPhp: number;
   status: BookingStatus;
   source: BookingSource;
   expiresAtIso: string | null;
@@ -161,6 +175,8 @@ export interface BookingSummaryAdmin {
   rowVersion: number;
   createdAtIso: string;
   anonymizedAtIso: string | null;
+  privacyConsentAcceptedAtIso: string | null;
+  privacyConsentVersion: string | null;
   currentReceipt: BookingReceiptSummary | null;
 }
 

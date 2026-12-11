@@ -15,17 +15,29 @@ import {
   RefreshCw,
 } from "lucide-react";
 import type { PublicAvailabilityResponse } from "@/lib/booking/types";
+import { BOOKING_DATE_SESSION_KEY } from "@/lib/booking/landing";
+import {
+  buildAcceptedPrivacyConsent,
+  type LegalDocumentTab,
+} from "@/lib/booking/privacy";
 import {
   addDaysLocal,
+  calculateBookingPricing,
   formatBookingRangesList,
   formatClientVenueShortDate,
+  formatPhpAmount,
+  formatPhpHourlyRate,
   formatTotalHoursLabel,
   listDateRange,
   mergeSlotStartsIntoRanges,
 } from "@/lib/client/format";
+import { CheckoutPreviewModal } from "./CheckoutPreviewModal";
+import { LegalNoticeModal } from "./LegalNoticeModal";
 
 interface BookingFlowProps {
   initialAvailability: PublicAvailabilityResponse;
+  initialCourtId?: string;
+  preselectionNotices?: string[];
 }
 
 function generateUuid(): string {
@@ -35,13 +47,36 @@ function generateUuid(): string {
   return `dv-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-export function BookingFlow({ initialAvailability }: BookingFlowProps) {
+function getInitialDateWindowOffset(availability: PublicAvailabilityResponse): number {
+  const dates = listDateRange(
+    availability.minDate,
+    availability.maxDate,
+    availability.venue.timezone,
+  );
+  const idx = dates.indexOf(availability.date);
+  if (idx <= 0) return 0;
+  const maxOffset = Math.max(0, dates.length - 4);
+  return Math.min(Math.floor(idx / 4) * 4, maxOffset);
+}
+
+export function BookingFlow({
+  initialAvailability,
+  initialCourtId,
+  preselectionNotices = [],
+}: BookingFlowProps) {
   const router = useRouter();
   const [availability, setAvailability] = useState<PublicAvailabilityResponse>(initialAvailability);
   const [selectedDate, setSelectedDate] = useState<string>(initialAvailability.date);
-  const [selectedCourtId, setSelectedCourtId] = useState<string>(
-    initialAvailability.courts[0]?.court.id ?? "",
-  );
+  const [selectedCourtId, setSelectedCourtId] = useState<string>(() => {
+    if (
+      initialCourtId &&
+      initialAvailability.courts.some((c) => c.court.id === initialCourtId)
+    ) {
+      return initialCourtId;
+    }
+    return initialAvailability.courts[0]?.court.id ?? "";
+  });
+  const [notices, setNotices] = useState<string[]>(preselectionNotices);
   const [selectedSlots, setSelectedSlots] = useState<string[]>([]);
 
   const [customerName, setCustomerName] = useState("");
@@ -52,13 +87,19 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
     customerEmail?: string;
     customerPhone?: string;
     slot?: string;
+    consent?: string;
   }>({});
 
   const [loadingAvailability, setLoadingAvailability] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [dateWindowOffset, setDateWindowOffset] = useState(0);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [legalConsentAccepted, setLegalConsentAccepted] = useState(false);
+  const [legalModalTab, setLegalModalTab] = useState<LegalDocumentTab | null>(null);
+  const [dateWindowOffset, setDateWindowOffset] = useState<number>(() =>
+    getInitialDateWindowOffset(initialAvailability),
+  );
   const [isOffline, setIsOffline] = useState(false);
 
   // Per-submission-intent idempotency key: preserved on network timeout retries,
@@ -72,10 +113,15 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
 
   useEffect(() => {
     lastFetchedAtRef.current = Date.now();
+    try {
+      sessionStorage.setItem(BOOKING_DATE_SESSION_KEY, initialAvailability.date);
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
     return () => {
       fetchAbortRef.current?.abort();
     };
-  }, []);
+  }, [initialAvailability.date]);
 
   useEffect(() => {
     const syncOnline = () => setIsOffline(!navigator.onLine);
@@ -193,6 +239,14 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
     [mergedRanges, availability.venue.timezone],
   );
 
+  const pricingPreview = useMemo(() => {
+    if (!selectedCourt) return null;
+    return calculateBookingPricing(
+      selectedCourt.court.hourlyRatePhp,
+      selectedSlotObjects.length,
+    );
+  }, [selectedCourt, selectedSlotObjects.length]);
+
   const maxSlotsPerBooking = availability.venue.maxSlotsPerBooking;
   const isAtSlotLimit =
     maxSlotsPerBooking !== null && selectedSlots.length === maxSlotsPerBooking;
@@ -205,6 +259,11 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
     setSubmitError(null);
     setFieldErrors((prev) => ({ ...prev, slot: undefined }));
     rotateIdempotencyKey();
+    try {
+      sessionStorage.setItem(BOOKING_DATE_SESSION_KEY, dateStr);
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
     void fetchAvailability(dateStr);
   };
 
@@ -252,7 +311,8 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
     Boolean(selectedCourt) &&
     selectedSlotObjects.length > 0 &&
     !isOverSlotLimit &&
-    isContactValid;
+    isContactValid &&
+    legalConsentAccepted;
 
   const validateSingleField = (field: "customerName" | "customerEmail" | "customerPhone") => {
     if (field === "customerName") {
@@ -300,15 +360,29 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
     if (digits.length < 7 || digits.length > 15 || !/^[\d\s\-().+]+$/.test(customerPhone.trim())) {
       errs.customerPhone = "Enter a valid mobile number (7 to 15 digits).";
     }
+    if (!legalConsentAccepted) {
+      errs.consent = "Please agree to the Terms of Service and acknowledge the Privacy Notice.";
+    }
     setFieldErrors(errs);
     return Object.keys(errs).length === 0;
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleOpenPreview = (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
 
     if (!validateClientForm() || !selectedCourt || selectedSlotObjects.length === 0) {
+      return;
+    }
+
+    setPreviewOpen(true);
+  };
+
+  const handleConfirmBooking = async () => {
+    setSubmitError(null);
+
+    if (!validateClientForm() || !selectedCourt || selectedSlotObjects.length === 0) {
+      setPreviewOpen(false);
       return;
     }
 
@@ -326,6 +400,8 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
           customerName: customerName.trim(),
           customerEmail: customerEmail.trim(),
           customerPhone: customerPhone.trim(),
+          expectedHourlyRatePhp: selectedCourt.court.hourlyRatePhp,
+          privacyConsent: buildAcceptedPrivacyConsent(),
         }),
       });
 
@@ -347,9 +423,11 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
             setSelectedSlots((prev) => prev.filter((s) => stillAvailable.has(s)));
           }
           rotateIdempotencyKey();
-        } else if (errCode === "MAX_SLOTS_EXCEEDED") {
+          setPreviewOpen(false);
+        } else if (errCode === "MAX_SLOTS_EXCEEDED" || errCode === "PRICE_CHANGED") {
           void fetchAvailability(selectedDate);
           rotateIdempotencyKey();
+          setPreviewOpen(false);
         }
 
         setSubmitError(errMsg);
@@ -367,7 +445,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
       router.push("/booking/status");
     } catch {
       setSubmitError(
-        "Network error while submitting your request. Keep your details and click Request booking again to safely retry.",
+        "Network error while submitting your request. Keep your details and click Confirm & place hold again to safely retry.",
       );
     } finally {
       setSubmitting(false);
@@ -386,15 +464,15 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
       <section className="relative mb-6 overflow-hidden rounded-2xl bg-[#001F49] shadow-md">
         <div className="relative h-44 w-full sm:h-52">
           <Image
-            src="/brand/hero-court.jpg"
-            alt="DinkVision indoor pickleball courts"
+            src="/brand/court-hero-generated.png"
+            alt="BookNPickle indoor pickleball courts"
             fill
             className="object-cover object-center opacity-55"
             priority
           />
           <div className="absolute inset-0 bg-gradient-to-r from-[#001F49]/95 via-[#001F49]/80 to-[#001F49]/35" />
           <div className="relative z-10 flex h-full flex-col justify-center px-6 py-6 sm:px-10">
-            <p className="text-xs font-bold uppercase tracking-wider text-[#7FE3D9]">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#C8EA2B]">
               {availability.venue.name} • {availability.venue.timezone}
             </p>
             <h1 className="mt-1.5 text-2xl font-extrabold tracking-tight text-white sm:text-4xl">
@@ -406,6 +484,29 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
           </div>
         </div>
       </section>
+
+      {notices.length > 0 && (
+        <div
+          role="status"
+          className="mb-6 flex items-start justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+            <ul className="space-y-1">
+              {notices.map((msg) => (
+                <li key={msg}>{msg}</li>
+              ))}
+            </ul>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNotices([])}
+            className="min-h-[44px] shrink-0 rounded-lg px-3 text-xs font-bold text-amber-900 underline hover:bg-amber-100"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Main 2-column Desktop / Single-column Mobile Layout */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
@@ -519,7 +620,12 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
                         )}
                       </div>
                       <div className="p-3">
-                        <div className="font-bold text-[#001F49]">{item.court.name}</div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-bold text-[#001F49]">{item.court.name}</div>
+                          <span className="shrink-0 rounded-full bg-[#E6F7F5] px-2 py-0.5 text-xs font-extrabold text-[#005E55]">
+                            {formatPhpHourlyRate(item.court.hourlyRatePhp)}
+                          </span>
+                        </div>
                         <div className="mt-0.5 flex items-center gap-1 text-xs text-slate-600">
                           <MapPin className="h-3.5 w-3.5 text-[#00766B]" aria-hidden="true" />
                           <span>{item.court.surfaceLabel}</span>
@@ -538,7 +644,10 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
               <h2 className="text-base font-bold text-[#001F49]">Available time slots</h2>
               {selectedCourt && (
                 <span className="text-xs font-medium text-slate-600">
-                  Hours: {selectedCourt.hoursLabel}
+                  <strong className="font-bold text-[#005E55]">
+                    {formatPhpHourlyRate(selectedCourt.court.hourlyRatePhp)}
+                  </strong>{" "}
+                  • Hours: {selectedCourt.hoursLabel}
                 </span>
               )}
             </div>
@@ -728,6 +837,40 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
                 <span>Select at least one time slot</span>
               )}
             </div>
+
+            {pricingPreview && (
+              <div className="mt-2 border-t border-[#DCE3EC] pt-2.5 text-xs">
+                <div className="flex items-center justify-between text-slate-600">
+                  <span>Rate</span>
+                  <span className="font-semibold text-[#001F49]">
+                    {formatPhpHourlyRate(pricingPreview.hourlyRatePhp)}
+                  </span>
+                </div>
+                {selectedSlotObjects.length > 0 ? (
+                  <>
+                    <div className="mt-1 flex items-center justify-between text-slate-600">
+                      <span>
+                        {formatPhpHourlyRate(pricingPreview.hourlyRatePhp)} ×{" "}
+                        {pricingPreview.hours} {pricingPreview.hours === 1 ? "hr" : "hrs"}
+                      </span>
+                      <span className="font-semibold text-[#001F49]">
+                        {formatPhpAmount(pricingPreview.subtotalPhp)}
+                      </span>
+                    </div>
+                    <div className="mt-2 flex items-center justify-between border-t border-[#DCE3EC] pt-2 text-sm font-extrabold text-[#001F49]">
+                      <span>Checkout total</span>
+                      <span className="text-base text-[#005E55]">
+                        {formatPhpAmount(pricingPreview.totalAmountPhp)}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <p className="mt-1 text-slate-500">
+                    Select time slots to calculate your checkout total.
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {fieldErrors.slot && (
@@ -746,7 +889,7 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
             </div>
           )}
 
-          <form onSubmit={handleSubmit} noValidate className="mt-5 space-y-4">
+          <form onSubmit={handleOpenPreview} noValidate className="mt-5 space-y-4">
             <div>
               <label htmlFor="dv-full-name" className="block text-sm font-semibold text-[#001F49]">
                 Full name
@@ -814,18 +957,18 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
                   rotateIdempotencyKey();
                 }}
                 onBlur={() => validateSingleField("customerPhone")}
-                placeholder="e.g. +639171234567"
+                placeholder="e.g. 09171234567"
                 className="mt-1.5 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] bg-white px-3.5 text-sm text-[#0F172A] placeholder:text-slate-400 focus:border-[#00766B]"
               />
-              <p className="mt-1 text-xs text-slate-600">
+              {/* <p className="mt-1 text-xs text-slate-600">
                 International prefixes like +63 or +1 are preserved.
-              </p>
+              </p> */}
               {fieldErrors.customerPhone && (
                 <p className="mt-1 text-xs font-medium text-rose-700">{fieldErrors.customerPhone}</p>
               )}
             </div>
 
-            <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-950">
+            {/* <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-950">
               <div className="flex items-center gap-2 font-bold">
                 <Clock className="h-4 w-4 text-amber-700" aria-hidden="true" />
                 <span>Next step: upload GCash payment receipt</span>
@@ -837,6 +980,49 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
                 <strong className="font-semibold">Pending approval</strong>.{" "}
                 {availability.venue.approvalServiceHoursNote}
               </p>
+            </div> */}
+
+            <div className="rounded-xl border border-[#DCE3EC] bg-[#F8FAFC] p-3">
+              <div className="flex items-start gap-2.5">
+                <input
+                  id="dv-legal-consent"
+                  type="checkbox"
+                  checked={legalConsentAccepted}
+                  onChange={(e) => {
+                    setLegalConsentAccepted(e.target.checked);
+                    setFieldErrors((prev) => ({ ...prev, consent: undefined }));
+                  }}
+                  className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[#00766B]"
+                />
+                <span className="text-xs leading-relaxed text-slate-700">
+                  <label htmlFor="dv-legal-consent" className="cursor-pointer">
+                    I agree to the{" "}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setLegalModalTab("terms")}
+                    className="font-bold text-[#00766B] underline decoration-[#00766B]/60 underline-offset-2 hover:text-[#005E55]"
+                  >
+                    Terms of Service
+                  </button>
+                  <label htmlFor="dv-legal-consent" className="cursor-pointer">
+                    {" "}
+                    and acknowledge the{" "}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setLegalModalTab("privacy")}
+                    className="font-bold text-[#00766B] underline decoration-[#00766B]/60 underline-offset-2 hover:text-[#005E55]"
+                  >
+                    Privacy Notice
+                  </button>
+                </span>
+              </div>
+              {fieldErrors.consent && (
+                <p role="alert" className="mt-1.5 text-xs font-medium text-rose-700">
+                  {fieldErrors.consent}
+                </p>
+              )}
             </div>
 
             <button
@@ -845,15 +1031,63 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
               className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#00766B] px-5 text-base font-bold text-white shadow-sm transition hover:bg-[#005E55] disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-              <span>{submitting ? "Submitting request..." : "Request booking"}</span>
+              <span>
+                {submitting
+                  ? "Submitting request..."
+                  : pricingPreview && selectedSlotObjects.length > 0
+                    ? `Review checkout • ${formatPhpAmount(pricingPreview.totalAmountPhp)}`
+                    : "Review checkout"}
+              </span>
             </button>
 
             <p className="text-center text-xs text-slate-600">
-              Next, upload your payment receipt screenshot so staff can verify and confirm your booking.
+              Review your full breakdown and total in the checkout preview before placing your hold.
             </p>
           </form>
         </section>
       </div>
+
+      {selectedCourt && pricingPreview && (
+        <CheckoutPreviewModal
+          open={previewOpen}
+          courtName={selectedCourt.court.name}
+          surfaceLabel={selectedCourt.court.surfaceLabel}
+          dateLabel={selectedDateMeta.full}
+          formattedRanges={formattedRanges}
+          timezone={availability.venue.timezone}
+          totalHours={selectedSlotObjects.length}
+          hourlyRatePhp={pricingPreview.hourlyRatePhp}
+          totalAmountPhp={pricingPreview.totalAmountPhp}
+          customerName={customerName.trim()}
+          customerEmail={customerEmail.trim()}
+          customerPhone={customerPhone.trim()}
+          holdDurationMinutes={availability.venue.holdDurationMinutes}
+          approvalServiceHoursNote={availability.venue.approvalServiceHoursNote}
+          submitting={submitting}
+          error={submitError}
+          onEdit={() => {
+            if (!submitting) {
+              setPreviewOpen(false);
+            }
+          }}
+          onConfirm={() => void handleConfirmBooking()}
+        />
+      )}
+
+      <LegalNoticeModal
+        activeTab={legalModalTab}
+        venueName={availability.venue.name}
+        retentionDays={availability.venue.retentionDays}
+        holdDurationMinutes={availability.venue.holdDurationMinutes}
+        approvalServiceHoursNote={availability.venue.approvalServiceHoursNote}
+        onSelectTab={setLegalModalTab}
+        onClose={() => setLegalModalTab(null)}
+        onAgreeAndClose={() => {
+          setLegalConsentAccepted(true);
+          setFieldErrors((prev) => ({ ...prev, consent: undefined }));
+          setLegalModalTab(null);
+        }}
+      />
     </main>
   );
 }

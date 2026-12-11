@@ -24,6 +24,15 @@ function parseCourtCount(raw: string | undefined): number {
   return parsed;
 }
 
+function parseHourlyRate(raw: string | undefined): number {
+  if (!raw) return PRD_DEFAULTS.defaultHourlyRatePhp;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100_000) {
+    throw new Error("--hourly-rate must be a whole integer between 1 and 100000.");
+  }
+  return parsed;
+}
+
 const DEFAULT_COURT_IMAGES = [
   "/brand/court-01.jpg",
   "/brand/court-02.jpg",
@@ -44,6 +53,7 @@ async function main() {
   const venueName = (parseArg(args, "--venue-name") ?? PRD_DEFAULTS.venueName).trim();
   const timezone = (parseArg(args, "--timezone") ?? PRD_DEFAULTS.timezone).trim();
   const courtCount = parseCourtCount(parseArg(args, "--courts"));
+  const defaultHourlyRatePhp = parseHourlyRate(parseArg(args, "--hourly-rate"));
 
   if (!venueName) {
     throw new Error("--venue-name cannot be empty.");
@@ -161,10 +171,10 @@ async function main() {
         const courtName = `Court ${String(i).padStart(2, "0")}`;
         const imageUrl = DEFAULT_COURT_IMAGES[(i - 1) % DEFAULT_COURT_IMAGES.length]!;
         const insertedCourt = await client.query<{ id: string }>(
-          `INSERT INTO courts (venue_id, name, surface_label, image_url, is_active, sort_order)
-           VALUES ($1, $2, $3, $4, true, $5)
+          `INSERT INTO courts (venue_id, name, surface_label, image_url, hourly_rate_php, is_active, sort_order)
+           VALUES ($1, $2, $3, $4, $5, true, $6)
            RETURNING id`,
-          [venueId, courtName, "Indoor court", imageUrl, i],
+          [venueId, courtName, "Indoor court", imageUrl, defaultHourlyRatePhp, i],
         );
         const courtId = insertedCourt.rows[0]!.id;
 

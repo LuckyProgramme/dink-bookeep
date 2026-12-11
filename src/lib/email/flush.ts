@@ -2,9 +2,9 @@ import { after } from "next/server";
 import type { Pool } from "pg";
 import { getEnv } from "@/lib/config";
 import { getPool } from "@/lib/db";
-import { createConfiguredEmailProvider } from "@/lib/email/provider";
+import { createConfiguredEmailProvider, type EmailProvider } from "@/lib/email/provider";
 import { logWarn } from "@/lib/logger";
-import { runOutboxCycle } from "@/worker/processor";
+import { drainOutboxQueue } from "@/worker/processor";
 
 export interface OutboxFlushResult {
   skipped: boolean;
@@ -27,19 +27,29 @@ export async function flushOutboxBestEffort(opts?: {
     return { skipped: true, sent: 0, retried: 0, failed: 0, suppressed: 0 };
   }
 
+  let emailProvider: EmailProvider | null = null;
   try {
     const pool = opts?.pool ?? getPool();
-    const emailProvider = createConfiguredEmailProvider();
-    const stats = await runOutboxCycle(pool, emailProvider, {
-      batchSize: opts?.batchSize ?? 10,
+    emailProvider = createConfiguredEmailProvider();
+    const stats = await drainOutboxQueue(pool, emailProvider, {
+      batchSize: opts?.batchSize ?? 25,
       retryBaseMs: env.workerRetryBaseMs,
+      maxDurationMs: 10_000,
     });
-    return { skipped: false, ...stats };
+    return {
+      skipped: false,
+      sent: stats.sent,
+      retried: stats.retried,
+      failed: stats.failed,
+      suppressed: stats.suppressed,
+    };
   } catch (err) {
     logWarn("Inline outbox flush skipped/failed; scheduled worker will retry", {
       error: err instanceof Error ? err.message : "Unknown error",
     });
     return { skipped: false, sent: 0, retried: 0, failed: 0, suppressed: 0 };
+  } finally {
+    emailProvider?.close?.();
   }
 }
 

@@ -266,6 +266,55 @@ export async function runOutboxCycle(
   return { sent, retried, failed, suppressed };
 }
 
+export async function drainOutboxQueue(
+  pool: Pool = getPool(),
+  emailProvider: EmailProvider,
+  opts: {
+    batchSize?: number;
+    retryBaseMs?: number;
+    maxDurationMs?: number;
+    maxBatches?: number;
+    nowOverride?: Date;
+  } = {},
+): Promise<{
+  sent: number;
+  retried: number;
+  failed: number;
+  suppressed: number;
+  batches: number;
+}> {
+  const batchSize = Math.max(1, opts.batchSize ?? 25);
+  const maxDurationMs = Math.max(1_000, opts.maxDurationMs ?? 30_000);
+  const maxBatches = Math.max(1, opts.maxBatches ?? 50);
+  const startedAt = Date.now();
+
+  let sent = 0;
+  let retried = 0;
+  let failed = 0;
+  let suppressed = 0;
+  let batches = 0;
+
+  while (batches < maxBatches && Date.now() - startedAt < maxDurationMs) {
+    const stats = await runOutboxCycle(pool, emailProvider, {
+      batchSize,
+      retryBaseMs: opts.retryBaseMs,
+      nowOverride: opts.nowOverride,
+    });
+    sent += stats.sent;
+    retried += stats.retried;
+    failed += stats.failed;
+    suppressed += stats.suppressed;
+    batches++;
+
+    const processed = stats.sent + stats.retried + stats.failed + stats.suppressed;
+    if (processed < batchSize) {
+      break;
+    }
+  }
+
+  return { sent, retried, failed, suppressed, batches };
+}
+
 export async function runMaintenanceCleanupCycle(pool: Pool = getPool()): Promise<void> {
   // Scrub encrypted private tokens from idempotency cache once replay window passes
   await pool.query(

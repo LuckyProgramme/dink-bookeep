@@ -7,6 +7,8 @@ export const PRD_DEFAULTS = {
   bookingWindowDays: 30,
   minNoticeMinutes: 60,
   holdDurationMinutes: 15,
+  currency: "PHP",
+  defaultHourlyRatePhp: 500,
   defaultRetentionDays: 30,
   privateTokenRetentionDaysAfterEnd: 30,
   adminSessionCookieName: "dv_admin_session",
@@ -18,6 +20,62 @@ export function getEnv() {
   const isProdRuntime =
     process.env.VERCEL_ENV === "production" &&
     process.env.NEXT_PHASE !== "phase-production-build";
+
+  const rawSmtpHost = (process.env.SMTP_HOST ?? "localhost").trim();
+  const smtpHostLower = rawSmtpHost.toLowerCase();
+  const isLocalSmtpHost =
+    smtpHostLower === "localhost" ||
+    smtpHostLower === "127.0.0.1" ||
+    smtpHostLower === "::1" ||
+    smtpHostLower === "mailpit";
+  const isGmailSmtp = smtpHostLower === "smtp.gmail.com";
+
+  const rawSmtpPort = process.env.SMTP_PORT?.trim();
+  const parsedSmtpPort = rawSmtpPort ? Number(rawSmtpPort) : 1025;
+  const isValidSmtpPort =
+    Number.isInteger(parsedSmtpPort) && parsedSmtpPort >= 1 && parsedSmtpPort <= 65535;
+  const smtpPort = isValidSmtpPort ? parsedSmtpPort : 1025;
+
+  const rawSmtpSecure = process.env.SMTP_SECURE?.trim().toLowerCase();
+  const smtpSecure =
+    rawSmtpSecure === "true" || rawSmtpSecure === "1"
+      ? true
+      : rawSmtpSecure === "false" || rawSmtpSecure === "0"
+        ? false
+        : smtpPort === 465;
+
+  const rawSmtpRequireTls = process.env.SMTP_REQUIRE_TLS?.trim().toLowerCase();
+  const smtpRequireTls =
+    rawSmtpRequireTls === "true" || rawSmtpRequireTls === "1"
+      ? true
+      : rawSmtpRequireTls === "false" || rawSmtpRequireTls === "0"
+        ? false
+        : !smtpSecure && !isLocalSmtpHost;
+
+  const smtpUser = (process.env.SMTP_USER ?? "").trim();
+  const rawSmtpPass = process.env.SMTP_PASS ?? "";
+  const smtpPass = isGmailSmtp ? rawSmtpPass.replace(/\s+/g, "") : rawSmtpPass;
+
+  const rawSmtpFrom = (process.env.SMTP_FROM ?? "").trim();
+  const smtpFrom =
+    rawSmtpFrom ||
+    (smtpUser
+      ? `BookNPickle <${smtpUser}>`
+      : "BookNPickle <no-reply@booknpickle.local>");
+  const smtpReplyTo = (process.env.SMTP_REPLY_TO ?? "").trim();
+
+  const rawSmtpPool = process.env.SMTP_POOL?.trim().toLowerCase();
+  const smtpPool = rawSmtpPool === "false" || rawSmtpPool === "0" ? false : true;
+
+  const parsedMaxConn = process.env.SMTP_MAX_CONNECTIONS
+    ? Number(process.env.SMTP_MAX_CONNECTIONS)
+    : NaN;
+  const smtpMaxConnections =
+    Number.isInteger(parsedMaxConn) && parsedMaxConn >= 1
+      ? Math.min(10, Math.max(1, parsedMaxConn))
+      : isGmailSmtp
+        ? 2
+        : 5;
 
   if (isProdRuntime) {
     const rawDbUrl = process.env.DATABASE_URL?.trim() ?? "";
@@ -48,14 +106,57 @@ export function getEnv() {
       );
     }
 
-    const configuredEmailProvider = (process.env.EMAIL_PROVIDER ?? "smtp").trim().toLowerCase();
-    if (configuredEmailProvider === "resend") {
-      const rawResendKey = process.env.RESEND_API_KEY?.trim() ?? "";
-      if (!rawResendKey || rawResendKey.startsWith("re_REPLACE_WITH_")) {
+    if (
+      !rawSmtpHost ||
+      isLocalSmtpHost ||
+      smtpHostLower.includes("smtp.yourprovider.com") ||
+      rawSmtpHost.includes("REPLACE_WITH_")
+    ) {
+      throw new Error(
+        "SMTP_HOST must be configured with a valid production SMTP server (e.g. smtp.gmail.com).",
+      );
+    }
+
+    if (!isValidSmtpPort) {
+      throw new Error("SMTP_PORT must be a valid integer between 1 and 65535 in production.");
+    }
+
+    if (isGmailSmtp) {
+      if (
+        !smtpUser ||
+        smtpUser.toLowerCase().includes("yourclub@gmail.com") ||
+        smtpUser.includes("REPLACE_WITH_")
+      ) {
         throw new Error(
-          "RESEND_API_KEY must be configured with a valid Resend API key in production.",
+          "SMTP_USER must be configured with your Gmail or Google Workspace address in production.",
         );
       }
+      if (!smtpPass || smtpPass.includes("REPLACE_WITH_")) {
+        throw new Error(
+          "SMTP_PASS must be configured with a valid 16-character Gmail App Password in production.",
+        );
+      }
+    } else if (
+      smtpUser &&
+      (!smtpPass ||
+        smtpPass.includes("REPLACE_WITH_") ||
+        smtpPass.includes("YOUR_SMTP_PASSWORD"))
+    ) {
+      throw new Error(
+        "SMTP_PASS must be configured when SMTP_USER is set in production.",
+      );
+    }
+
+    const smtpFromLower = smtpFrom.toLowerCase();
+    if (
+      smtpFromLower.includes("yourdomain.com") ||
+      smtpFromLower.includes("yourclub@gmail.com") ||
+      smtpFromLower.includes(".local>") ||
+      smtpFromLower.endsWith(".local")
+    ) {
+      throw new Error(
+        "SMTP_FROM must be updated from its placeholder/local value in production.",
+      );
     }
   }
 
@@ -125,14 +226,16 @@ export function getEnv() {
     backupEncryptionKey:
       process.env.BACKUP_ENCRYPTION_KEY ??
       "9a7c5e3b1d0f8a6c4e2b0d9f7a5c3e1b8d6f4a2c0e9b7d5f3a1c8e6b4d2f0a9c",
-    emailProvider: (process.env.EMAIL_PROVIDER ?? "smtp").toLowerCase(),
-    smtpHost: process.env.SMTP_HOST ?? "localhost",
-    smtpPort: Number(process.env.SMTP_PORT ?? "1025"),
-    smtpSecure: process.env.SMTP_SECURE === "true",
-    smtpUser: process.env.SMTP_USER ?? "",
-    smtpPass: process.env.SMTP_PASS ?? "",
-    smtpFrom: process.env.SMTP_FROM ?? "DinkVision Court Club <no-reply@dinkvision.local>",
-    resendApiKey: process.env.RESEND_API_KEY ?? "",
+    smtpHost: rawSmtpHost,
+    smtpPort,
+    smtpSecure,
+    smtpRequireTls,
+    smtpUser,
+    smtpPass,
+    smtpFrom,
+    smtpReplyTo,
+    smtpPool,
+    smtpMaxConnections,
     adminSessionTtlHours: Math.max(1, Number(process.env.ADMIN_SESSION_TTL_HOURS ?? "12")),
     adminIdleTimeoutMinutes: Math.max(5, Number(process.env.ADMIN_IDLE_TIMEOUT_MINUTES ?? "60")),
     rateLimitBookingPerMin: Math.max(1, Number(process.env.RATE_LIMIT_BOOKING_PER_MIN ?? "15")),

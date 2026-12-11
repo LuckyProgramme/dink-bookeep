@@ -68,10 +68,16 @@ async function seedLoadFixture() {
     for (let c = 1; c <= 10; c++) {
       const name = `Court ${String(c).padStart(2, "0")}`;
       const courtRes = await client.query<{ id: string }>(
-        `INSERT INTO courts (venue_id, name, surface_label, image_url, is_active, sort_order)
-         VALUES ($1, $2, 'Indoor court', $3, true, $4)
+        `INSERT INTO courts (venue_id, name, surface_label, image_url, hourly_rate_php, is_active, sort_order)
+         VALUES ($1, $2, 'Indoor court', $3, $4, true, $5)
          RETURNING id`,
-        [venueId, name, `/brand/court-0${((c - 1) % 3) + 1}.jpg`, c],
+        [
+          venueId,
+          name,
+          `/brand/court-0${((c - 1) % 3) + 1}.jpg`,
+          PRD_DEFAULTS.defaultHourlyRatePhp,
+          c,
+        ],
       );
       const courtId = courtRes.rows[0]!.id;
       courtIds.push(courtId);
@@ -107,7 +113,8 @@ async function seedLoadFixture() {
       const inserted = await client.query<{ id: string; court_id: string; starts_at: Date; ends_at: Date; status: string }>(
         `INSERT INTO bookings (
            venue_id, court_id, reference, customer_name, customer_email, customer_phone,
-           starts_at, ends_at, slot_starts, status, source, expires_at, decided_by_admin_id, decided_at, policy_version
+           starts_at, ends_at, slot_starts, currency, hourly_rate_php, total_amount_php,
+           status, source, expires_at, decided_by_admin_id, decided_at, policy_version
          ) VALUES ${placeholders.join(", ")}
          RETURNING id, court_id, starts_at, ends_at, status`,
         values,
@@ -165,7 +172,7 @@ async function seedLoadFixture() {
           const ref = `DV-${String(seq++).padStart(5, "0")}`;
 
           placeholders.push(
-            `($${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, 'GUEST_WEB', $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, 1)`,
+            `($${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, 'PHP', $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, 'GUEST_WEB', $${paramIdx++}, $${paramIdx++}, $${paramIdx++}, 1)`,
           );
           values.push(
             venueId,
@@ -177,6 +184,8 @@ async function seedLoadFixture() {
             startsAt,
             endsAt,
             [startsAt],
+            PRD_DEFAULTS.defaultHourlyRatePhp,
+            PRD_DEFAULTS.defaultHourlyRatePhp,
             status,
             expiresAt,
             status === "CONFIRMED" ? adminId : null,

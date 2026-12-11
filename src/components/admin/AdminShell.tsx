@@ -106,7 +106,7 @@ export function AdminShell({ adminName, adminEmail, children }: AdminShellProps)
           <div className="truncate text-sm font-bold text-white">{adminName}</div>
           <div className="truncate text-xs text-slate-300">{adminEmail}</div>
           <Link
-            href="/"
+            href="/book"
             className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#7FE3D9]/35 bg-white/10 px-3 text-xs font-bold text-[#7FE3D9] transition hover:bg-white/15 hover:text-white focus-visible:outline-white"
           >
             <ExternalLink className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -168,7 +168,7 @@ export function AdminShell({ adminName, adminEmail, children }: AdminShellProps)
                 <div className="truncate text-slate-300">{adminEmail}</div>
               </div>
               <Link
-                href="/"
+                href="/book"
                 onClick={() => setMobileOpen(false)}
                 className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#7FE3D9]/35 bg-white/10 px-3 text-xs font-bold text-[#7FE3D9] transition hover:bg-white/15 hover:text-white"
               >
@@ -219,7 +219,7 @@ export function AdminShell({ adminName, adminEmail, children }: AdminShellProps)
                   Sign out of Admin?
                 </h2>
                 <p className="mt-1 text-sm text-slate-600">
-                  You will need to sign in again to access the DinkVision admin dashboard.
+                  You will need to sign in again to access the BookNPickle admin dashboard.
                 </p>
               </div>
             </div>

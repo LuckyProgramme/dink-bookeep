@@ -26,6 +26,7 @@
     "db:backup": "tsx scripts/backup-db.ts",
     "db:backup:remote": "tsx scripts/backup-db.ts --remote",
     "db:restore": "tsx scripts/restore-db.ts",
+    "email:verify": "tsx scripts/verify-smtp.ts",
     "test:regression": "vitest run",
     "test:e2e": "playwright test",
     "test:load": "tsx scripts/load-test.ts",

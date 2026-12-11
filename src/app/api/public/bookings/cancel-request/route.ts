@@ -24,16 +24,16 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
     const parsed = cancelRequestSchema.parse(body);
 
-    const { statusView, alreadyRequested } = await requestBookingCancellation(
-      pool,
-      token,
-      parsed.note,
-    );
+    const { statusView, alreadyRequested, cancelledImmediately } =
+      await requestBookingCancellation(pool, token, parsed.note);
 
-    scheduleOutboxFlush();
+    if (!cancelledImmediately) {
+      scheduleOutboxFlush();
+    }
     return jsonNoStore({
       booking: statusView,
       alreadyRequested,
+      cancelledImmediately,
     });
   } catch (err) {
     return toApiErrorResponse(err);

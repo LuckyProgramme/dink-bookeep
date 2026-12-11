@@ -64,7 +64,7 @@ export default function BookingAccessPage() {
                 This private booking link is invalid, expired, or has been revoked.
               </p>
               <Link
-                href="/"
+                href="/book"
                 className="mt-3 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#00766B] px-5 text-sm font-bold text-white hover:bg-[#005E55]"
               >
                 Book a Court

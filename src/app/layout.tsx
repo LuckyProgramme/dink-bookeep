@@ -8,8 +8,9 @@ import "./globals.css";
 import { OfflineBanner } from "@/components/shared/OfflineBanner";
 
 export const metadata: Metadata = {
-  title: "DinkVision Court Booking",
-  description: "Reserve indoor pickleball courts at DinkVision Court Club.",
+  title: "BookNPickle — Pickleball Court Booking",
+  description:
+    "Reserve indoor pickleball courts with live hourly availability, upfront PHP rates, and fast GCash verification.",
 };
 
 export const viewport: Viewport = {

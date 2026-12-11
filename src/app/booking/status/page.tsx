@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { PRD_DEFAULTS } from "@/lib/config";
 import { getPool } from "@/lib/db";
@@ -6,6 +7,10 @@ import { PlayerHeader } from "@/components/player/PlayerHeader";
 import { BookingStatusView } from "@/components/player/BookingStatusView";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "My Booking — BookNPickle",
+};
 
 export default async function BookingStatusPage() {
   const cookieStore = await cookies();

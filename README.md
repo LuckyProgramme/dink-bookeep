@@ -70,6 +70,7 @@ One-venue, multi-court pickleball court reservation application built with Next.
 npm run typecheck
 npm run lint
 npm run build
+npm run email:verify            # Verify SMTP connection & auth (pass -- --to you@gmail.com to send test)
 npm run test:regression        # T01-T10 & T12-T14 against real Postgres (dinkvision_test)
 npm run test:e2e               # T11 + player-to-admin Playwright + axe-core AA + screenshots
 npm run retention:run -- --dry-run  # Preview expired >30d customer records eligible for scrubbing
@@ -85,4 +86,4 @@ npm run test:soak -- --duration-sec=30
 - **Database & Concurrency (`supabase/migrations/0001_initial_schema.sql`):** Half-open `tstzrange(starts_at, ends_at, '[)')` intervals protected by PostgreSQL `btree_gist` exclusion constraint `EXCLUDE USING gist (court_id WITH =, interval_range WITH &&) WHERE (is_active = true)`, paired with deterministic sorted `SELECT ... FOR UPDATE` court locks (`src/lib/db/index.ts`) and inline expired-hold cleanup inside every write.
 - **Private Booking Links (FR04):** High-entropy 256-bit tokens delivered via fragment URLs (`/booking/access#<token>`), stored SHA-256 hashed in `booking_private_tokens`, exchanged via `POST` into a booking-scoped `HttpOnly` cookie, and never exposed in server query logs or reference-only lookups.
 - **Durable Worker (`src/worker/index.ts`):** Sweeps expired holds every 15s, processes transactional `notification_outbox` rows via `FOR UPDATE SKIP LOCKED` with bounded exponential backoff, suppresses stale confirmations after state transitions, and records heartbeats in `worker_heartbeats`.
-- **Email Providers (`src/lib/email/provider.ts`):** Uses SMTP (Mailpit locally or production SMTP) or Resend (`EMAIL_PROVIDER=resend` + `RESEND_API_KEY`).
+- **Email Providers (`src/lib/email/provider.ts`):** Standard SMTP via Nodemailer (`SmtpEmailProvider`) configured for Gmail SMTP (`smtp.gmail.com` with App Password) in production or Mailpit (`localhost:1025`) locally.

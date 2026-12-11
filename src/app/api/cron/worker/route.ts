@@ -6,10 +6,10 @@ import { createConfiguredEmailProvider } from "@/lib/email/provider";
 import { jsonNoStore, toApiErrorResponse } from "@/lib/errors";
 import { logError } from "@/lib/logger";
 import {
+  drainOutboxQueue,
   recordWorkerHeartbeat,
   runExpiryCycle,
   runMaintenanceCleanupCycle,
-  runOutboxCycle,
   runRetentionCycle,
 } from "@/worker/processor";
 
@@ -62,8 +62,10 @@ async function handleCronWorker(req: NextRequest) {
 
   try {
     const expiredCount = await runExpiryCycle(pool);
-    const outboxStats = await runOutboxCycle(pool, emailProvider, {
+    const outboxStats = await drainOutboxQueue(pool, emailProvider, {
+      batchSize: 25,
       retryBaseMs: env.workerRetryBaseMs,
+      maxDurationMs: 40_000,
     });
     await runMaintenanceCleanupCycle(pool);
     const retention = skipRetention ? null : await runRetentionCycle(pool);
@@ -102,6 +104,8 @@ async function handleCronWorker(req: NextRequest) {
       // Ignore heartbeat write error during transient DB outage
     }
     return toApiErrorResponse(err);
+  } finally {
+    emailProvider.close?.();
   }
 }
 

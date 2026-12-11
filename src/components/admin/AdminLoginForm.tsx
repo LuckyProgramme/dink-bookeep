@@ -84,7 +84,7 @@ export function AdminLoginForm({ expiredNotice }: { expiredNotice: boolean }) {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="staff@dinkvision.local"
+                placeholder="staff@booknpickle.local"
                 className="mt-1.5 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] px-3.5 text-sm"
               />
             </div>
@@ -118,7 +118,7 @@ export function AdminLoginForm({ expiredNotice }: { expiredNotice: boolean }) {
 
           <div className="mt-6 border-t border-[#DCE3EC] pt-4 text-center">
             <Link
-              href="/"
+              href="/book"
               className="inline-flex min-h-[44px] items-center text-sm font-semibold text-[#00766B] hover:underline"
             >
               Back to Player Booking

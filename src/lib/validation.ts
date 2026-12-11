@@ -1,5 +1,22 @@
 import { z } from "zod";
+import { MAX_HOURLY_RATE_PHP, MIN_HOURLY_RATE_PHP } from "./booking/pricing";
+import { PRIVACY_CONSENT_VERSION } from "./booking/privacy";
 import { ValidationError } from "./errors";
+
+export const privacyConsentSchema = z.object({
+  accepted: z.literal(true, {
+    error: "You must agree to the Terms of Service and acknowledge the Privacy Notice.",
+  }),
+  version: z.literal(PRIVACY_CONSENT_VERSION, {
+    error: "Terms and Privacy Notice version mismatch. Please reload and try again.",
+  }),
+});
+
+export const hourlyRatePhpSchema = z
+  .number({ error: "Hourly rate must be a whole number in PHP." })
+  .int("Hourly rate must be a whole number (no centavos).")
+  .min(MIN_HOURLY_RATE_PHP, "Hourly rate must be at least ₱1.")
+  .max(MAX_HOURLY_RATE_PHP, "Hourly rate must be ₱100,000 or less.");
 
 export const uuidSchema = z.string().uuid("Invalid identifier format.");
 export const localDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD.");
@@ -63,6 +80,8 @@ export const createGuestBookingSchema = contactInputSchema.extend({
     .array(slotTimestampSchema)
     .min(1, "Select at least one time slot.")
     .max(48, "Too many time slots selected."),
+  expectedHourlyRatePhp: hourlyRatePhpSchema.optional(),
+  privacyConsent: privacyConsentSchema,
 });
 
 export const createManualBookingSchema = contactInputSchema.extend({
@@ -148,6 +167,7 @@ export const createCourtSchema = z.object({
   name: z.string().trim().min(2).max(60),
   surfaceLabel: z.string().trim().min(2).max(60).default("Indoor court"),
   imageUrl: z.string().trim().max(300).nullable().optional(),
+  hourlyRatePhp: hourlyRatePhpSchema,
   isActive: z.boolean().default(true),
   sortOrder: z.number().int().min(0).max(1000).default(0),
 });
@@ -157,6 +177,7 @@ export const updateCourtSchema = z.object({
   name: z.string().trim().min(2).max(60).optional(),
   surfaceLabel: z.string().trim().min(2).max(60).optional(),
   imageUrl: z.string().trim().max(300).nullable().optional(),
+  hourlyRatePhp: hourlyRatePhpSchema.optional(),
   isActive: z.boolean().optional(),
   sortOrder: z.number().int().min(0).max(1000).optional(),
   weeklyHours: z.array(weeklyHourEntrySchema).length(7).optional(),

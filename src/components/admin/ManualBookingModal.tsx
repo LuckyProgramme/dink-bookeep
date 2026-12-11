@@ -5,12 +5,19 @@ import { AlertCircle, Loader2, X } from "lucide-react";
 import type { PublicAvailabilityResponse } from "@/lib/booking/types";
 import { mergeSlotStartsIntoRanges } from "@/lib/booking/slots";
 import { adminFetch } from "@/lib/client/admin-api";
-import { formatBookingRangesList, formatTotalHoursLabel } from "@/lib/client/format";
+import {
+  calculateBookingPricing,
+  formatBookingRangesList,
+  formatPhpAmount,
+  formatPhpHourlyRate,
+  formatPricingLineSummary,
+  formatTotalHoursLabel,
+} from "@/lib/client/format";
 
 interface ManualBookingModalProps {
   defaultDate: string;
   timezone: string;
-  courts: Array<{ id: string; name: string; isActive: boolean }>;
+  courts: Array<{ id: string; name: string; hourlyRatePhp: number; isActive: boolean }>;
   onClose: () => void;
   onCreated: () => void;
 }
@@ -79,6 +86,11 @@ export function ManualBookingModal({
     if (startIsos.length === 0) return [];
     return formatBookingRangesList(mergeSlotStartsIntoRanges(startIsos), timezone);
   }, [courtSlots, selectedSlots, timezone]);
+
+  const selectedCourt = activeCourts.find((c) => c.id === courtId) ?? null;
+  const pricingPreview = selectedCourt
+    ? calculateBookingPricing(selectedCourt.hourlyRatePhp, selectedSlots.length)
+    : null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -161,7 +173,7 @@ export function ManualBookingModal({
               >
                 {activeCourts.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name}
+                    {c.name} — {formatPhpHourlyRate(c.hourlyRatePhp)}
                   </option>
                 ))}
               </select>
@@ -237,6 +249,20 @@ export function ManualBookingModal({
                 ? `${summaryRanges.join(", ")} • ${formatTotalHoursLabel(selectedSlots.length)}`
                 : "Select at least one time slot"}
             </p>
+            {pricingPreview && selectedSlots.length > 0 && (
+              <div className="mt-2 flex items-center justify-between rounded-lg border border-[#00766B]/30 bg-[#E6F7F5]/50 px-3 py-2 text-xs">
+                <span className="font-semibold text-slate-700">
+                  {formatPricingLineSummary(
+                    pricingPreview.hourlyRatePhp,
+                    pricingPreview.hours,
+                    pricingPreview.totalAmountPhp,
+                  )}
+                </span>
+                <span className="text-sm font-extrabold text-[#005E55]">
+                  {formatPhpAmount(pricingPreview.totalAmountPhp)}
+                </span>
+              </div>
+            )}
           </div>
 
           <div>

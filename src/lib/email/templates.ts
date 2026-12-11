@@ -1,10 +1,11 @@
 import { formatVenueDate, formatVenueDateTime } from "@/lib/time";
+import { formatPhpAmount, formatPricingLineSummary } from "@/lib/booking/pricing";
 import {
   formatBookingRangesList,
   formatTotalHoursLabel,
   mergeSlotStartsIntoRanges,
 } from "@/lib/booking/slots";
-import type { NotificationEventType } from "@/lib/booking/types";
+import type { BookingCurrency, NotificationEventType } from "@/lib/booking/types";
 
 export interface EmailTemplatePayload {
   reference: string;
@@ -20,6 +21,9 @@ export interface EmailTemplatePayload {
   cancellationNote?: string | null;
   paymentInstructions?: string | null;
   paymentReference?: string | null;
+  currency?: BookingCurrency;
+  hourlyRatePhp?: number;
+  totalAmountPhp?: number;
 }
 
 export interface RenderedEmail {
@@ -84,6 +88,14 @@ export function renderNotificationEmail(
       ? payload.slotStartsIso.length
       : Math.max(1, Math.round((endsAt.getTime() - startsAt.getTime()) / 3_600_000));
   const totalHoursText = formatTotalHoursLabel(totalHours);
+  const pricingSummaryText =
+    typeof payload.totalAmountPhp === "number"
+      ? typeof payload.hourlyRatePhp === "number"
+        ? formatPricingLineSummary(payload.hourlyRatePhp, totalHours, payload.totalAmountPhp)
+        : formatPhpAmount(payload.totalAmountPhp)
+      : null;
+  const totalAmountLabel =
+    typeof payload.totalAmountPhp === "number" ? formatPhpAmount(payload.totalAmountPhp) : null;
   const expiryStr = payload.expiresAtIso
     ? formatVenueDateTime(new Date(payload.expiresAtIso), payload.timezone)
     : null;
@@ -180,6 +192,7 @@ export function renderNotificationEmail(
     `Date: ${dateStr}`,
     `Time: ${timeRange} (${payload.timezone})`,
     totalHoursText,
+    ...(pricingSummaryText ? [`Amount due: ${pricingSummaryText}`] : []),
   ];
 
   if (extraText) {
@@ -214,6 +227,11 @@ export function renderNotificationEmail(
             <tr><td style="color:#475569;">Date</td><td>${escapeHtml(dateStr)}</td></tr>
             <tr><td style="color:#475569;">Time</td><td>${escapeHtml(timeRange)} (${escapeHtml(payload.timezone)})</td></tr>
             <tr><td style="color:#475569;">Duration</td><td>${escapeHtml(totalHoursText)}</td></tr>
+            ${
+              pricingSummaryText && totalAmountLabel
+                ? `<tr><td style="color:#475569;">Total</td><td><strong style="color:#001F49;">${escapeHtml(totalAmountLabel)}</strong> <span style="color:#475569;">(${escapeHtml(pricingSummaryText)})</span></td></tr>`
+                : ""
+            }
           </table>
           ${
             extraText

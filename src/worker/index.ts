@@ -30,6 +30,7 @@ async function main() {
     while (inFlight) {
       await new Promise((r) => setTimeout(r, 100));
     }
+    emailProvider.close?.();
     await closeAllPools();
     process.exit(0);
   };

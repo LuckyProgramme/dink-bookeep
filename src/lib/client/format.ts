@@ -1,5 +1,11 @@
 import { DateTime } from "luxon";
 export {
+  calculateBookingPricing,
+  formatPhpAmount,
+  formatPhpHourlyRate,
+  formatPricingLineSummary,
+} from "@/lib/booking/pricing";
+export {
   formatBookingRangesList,
   formatTotalHoursLabel,
   mergeSlotStartsIntoRanges,

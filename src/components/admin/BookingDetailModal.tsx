@@ -29,6 +29,9 @@ import {
   formatTotalHoursLabel,
   formatClientVenueDate,
   formatClientVenueDateTime,
+  formatPhpAmount,
+  formatPhpHourlyRate,
+  formatPricingLineSummary,
 } from "@/lib/client/format";
 import { ReceiptLightboxModal, type ReceiptLightboxData } from "@/components/shared/ReceiptLightboxModal";
 import { StatusBadge } from "@/components/shared/StatusBadge";
@@ -55,7 +58,7 @@ interface BookingDetailPayload {
 interface BookingDetailModalProps {
   bookingId: string;
   timezone: string;
-  courts: Array<{ id: string; name: string; isActive: boolean }>;
+  courts: Array<{ id: string; name: string; hourlyRatePhp?: number; isActive: boolean }>;
   serverNowIso: string;
   onClose: () => void;
   onMutated: () => void;
@@ -363,6 +366,9 @@ export function BookingDetailModal({
                         </p>
                       ))}
                       <p className="text-xs text-slate-600">{formatTotalHoursLabel(b.totalHours)}</p>
+                      <p className="text-xs font-bold text-[#005E55]">
+                        {formatPricingLineSummary(b.hourlyRatePhp, b.totalHours, b.totalAmountPhp)}
+                      </p>
                     </div>
                     {b.expiresAtIso && (b.status === "AWAITING_PAYMENT_PROOF" || b.status === "PENDING") && (
                       <p className="text-xs font-semibold text-amber-800">
@@ -403,6 +409,12 @@ export function BookingDetailModal({
                         </p>
                       </>
                     )}
+                    {b.privacyConsentAcceptedAtIso && (
+                      <p className="pt-1 text-[11px] font-semibold text-[#005E55]">
+                        Terms &amp; Privacy consent: {b.privacyConsentVersion ?? "TOS-RA10173"} •{" "}
+                        {formatClientVenueDateTime(b.privacyConsentAcceptedAtIso, timezone)}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -425,16 +437,21 @@ export function BookingDetailModal({
                       aria-label="Payment receipt proof"
                       className="space-y-3 border-t border-[#DCE3EC] pt-4"
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-500">
                           <FileImage className="h-3.5 w-3.5 text-[#00766B]" aria-hidden="true" />
                           <span>Payment receipt &amp; proof</span>
                         </h3>
-                        {receipts.length > 0 && (
-                          <span className="rounded-full bg-[#E6F7F5] px-2 py-0.5 text-xs font-bold text-[#005E55]">
-                            {receipts.length} upload{receipts.length === 1 ? "" : "s"}
+                        <div className="flex items-center gap-1.5">
+                          <span className="rounded-full bg-[#001F49] px-2.5 py-0.5 text-xs font-extrabold text-white">
+                            Expected: {formatPhpAmount(b.totalAmountPhp)}
                           </span>
-                        )}
+                          {receipts.length > 0 && (
+                            <span className="rounded-full bg-[#E6F7F5] px-2 py-0.5 text-xs font-bold text-[#005E55]">
+                              {receipts.length} upload{receipts.length === 1 ? "" : "s"}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       {!currentReceipt ? (
@@ -890,6 +907,13 @@ export function BookingDetailModal({
                             ? `${reschedSummaryRanges.join(", ")} • ${formatTotalHoursLabel(reschedSlots.length)}`
                             : "Select at least one time slot"}
                         </p>
+                        {reschedSlots.length > 0 && (
+                          <p className="mt-1 text-xs font-bold text-[#005E55]">
+                            {b.hourlyRatePhp * reschedSlots.length !== b.totalAmountPhp
+                              ? `Updated total: ${formatPhpAmount(b.hourlyRatePhp * reschedSlots.length)} (locked ${formatPhpHourlyRate(b.hourlyRatePhp)} × ${reschedSlots.length} ${reschedSlots.length === 1 ? "hr" : "hrs"}; was ${formatPhpAmount(b.totalAmountPhp)})`
+                              : `Locked total: ${formatPhpAmount(b.hourlyRatePhp * reschedSlots.length)} (${formatPhpHourlyRate(b.hourlyRatePhp)} × ${reschedSlots.length} ${reschedSlots.length === 1 ? "hr" : "hrs"})`}
+                          </p>
+                        )}
                       </div>
                       <div>
                         <label htmlFor="resched-reason" className="block text-xs font-semibold text-slate-700">

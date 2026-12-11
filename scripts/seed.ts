@@ -109,26 +109,47 @@ async function seed() {
 
     // 3. Seed 3 indoor courts + daily 06:00-22:00 hours
     const courtSpecs = [
-      { name: "Court 01", surface: "Indoor court", image: "/brand/court-01.jpg", order: 1 },
-      { name: "Court 02", surface: "Indoor court", image: "/brand/court-02.jpg", order: 2 },
-      { name: "Court 03", surface: "Indoor court", image: "/brand/court-03.jpg", order: 3 },
+      {
+        name: "Court 01",
+        surface: "Indoor court",
+        image: "/brand/court-01.jpg",
+        hourlyRatePhp: PRD_DEFAULTS.defaultHourlyRatePhp,
+        order: 1,
+      },
+      {
+        name: "Court 02",
+        surface: "Indoor court",
+        image: "/brand/court-02.jpg",
+        hourlyRatePhp: PRD_DEFAULTS.defaultHourlyRatePhp,
+        order: 2,
+      },
+      {
+        name: "Court 03",
+        surface: "Indoor court",
+        image: "/brand/court-03.jpg",
+        hourlyRatePhp: PRD_DEFAULTS.defaultHourlyRatePhp,
+        order: 3,
+      },
     ];
 
     const courtIds: string[] = [];
+    const courtRates: number[] = [];
     for (const spec of courtSpecs) {
-      const existingCourt = await client.query<{ id: string }>(
-        `SELECT id FROM courts WHERE venue_id = $1 AND name = $2`,
+      const existingCourt = await client.query<{ id: string; hourly_rate_php: number }>(
+        `SELECT id, hourly_rate_php FROM courts WHERE venue_id = $1 AND name = $2`,
         [venueId, spec.name],
       );
       let courtId: string;
+      let courtRate: number = spec.hourlyRatePhp;
       if (existingCourt.rows[0]) {
         courtId = existingCourt.rows[0].id;
+        courtRate = existingCourt.rows[0].hourly_rate_php ?? spec.hourlyRatePhp;
       } else {
         const inserted = await client.query<{ id: string }>(
-          `INSERT INTO courts (venue_id, name, surface_label, image_url, is_active, sort_order)
-           VALUES ($1, $2, $3, $4, true, $5)
+          `INSERT INTO courts (venue_id, name, surface_label, image_url, hourly_rate_php, is_active, sort_order)
+           VALUES ($1, $2, $3, $4, $5, true, $6)
            RETURNING id`,
-          [venueId, spec.name, spec.surface, spec.image, spec.order],
+          [venueId, spec.name, spec.surface, spec.image, spec.hourlyRatePhp, spec.order],
         );
         courtId = inserted.rows[0]!.id;
 
@@ -142,6 +163,7 @@ async function seed() {
         }
       }
       courtIds.push(courtId);
+      courtRates.push(courtRate);
     }
 
     // 4. Seed realistic sample bookings & a maintenance block only if bookings table is empty
@@ -204,18 +226,22 @@ async function seed() {
         const cancelReqAt = spec.cancelRequested ? new Date(now.getTime() - 10 * 60_000) : null;
         const decidedAt = ["CONFIRMED", "DECLINED", "CANCELLED"].includes(spec.status) ? now : null;
         const decidedBy = decidedAt ? adminId : null;
+        const hourlyRatePhp = courtRates[spec.courtIdx] ?? PRD_DEFAULTS.defaultHourlyRatePhp;
+        const totalAmountPhp = hourlyRatePhp * slotStarts.length;
 
         const bookingRes = await client.query<{ id: string }>(
           `INSERT INTO bookings (
              venue_id, court_id, reference, customer_name, customer_email, customer_phone,
-             starts_at, ends_at, slot_starts, status, source, expires_at, checked_in_at,
+             starts_at, ends_at, slot_starts, currency, hourly_rate_php, total_amount_php,
+             status, source, expires_at, checked_in_at,
              cancellation_requested_at, cancellation_request_note, decision_reason,
              decided_by_admin_id, decided_at, policy_version
            ) VALUES (
              $1, $2, $3, $4, $5, $6,
-             $7, $8, $9, $10, $11, $12, $13,
-             $14, $15, $16,
-             $17, $18, 1
+             $7, $8, $9, 'PHP', $10, $11,
+             $12, $13, $14, $15,
+             $16, $17, $18,
+             $19, $20, 1
            ) RETURNING id`,
           [
             venueId,
@@ -227,6 +253,8 @@ async function seed() {
             startsAt,
             endsAt,
             slotStarts,
+            hourlyRatePhp,
+            totalAmountPhp,
             spec.status,
             spec.source,
             expiresAt,
