@@ -31,6 +31,8 @@ import {
   formatClientVenueDate,
   formatClientVenueDateTime,
   formatClientVenueTime,
+  formatPhpAmount,
+  formatPricingLineSummary,
 } from "@/lib/client/format";
 
 function formatBookingSummaryTime(b: BookingSummaryAdmin, tz: string): string {
@@ -55,7 +57,13 @@ export interface AdminBookingsViewData {
     openCourtsNowCount: number;
     totalActiveCourts: number;
   };
-  courts: Array<{ id: string; name: string; surfaceLabel: string; isActive: boolean }>;
+  courts: Array<{
+    id: string;
+    name: string;
+    surfaceLabel: string;
+    hourlyRatePhp: number;
+    isActive: boolean;
+  }>;
   bookings: BookingSummaryAdmin[];
   searchResults: BookingSummaryAdmin[] | null;
   blocks: Array<{
@@ -701,6 +709,10 @@ export function BookingsWorkspace({
                                       </div>
                                       <div className="mt-0.5 text-[11px] opacity-95">
                                         {formatBookingSummaryTime(b, tz)} •{" "}
+                                        <span className="font-bold">
+                                          {formatPhpAmount(b.totalAmountPhp)}
+                                        </span>{" "}
+                                        •{" "}
                                         {isAwaiting
                                           ? "Awaiting receipt"
                                           : isPending
@@ -784,7 +796,10 @@ export function BookingsWorkspace({
                               )}{" "}
                               • {b.courtName}
                               <div className="text-slate-600">
-                                {formatBookingSummaryTime(b, tz)}
+                                {formatBookingSummaryTime(b, tz)} •{" "}
+                                <span className="font-bold text-[#005E55]">
+                                  {formatPhpAmount(b.totalAmountPhp)}
+                                </span>
                               </div>
                             </div>
                             <StatusBadge status={b.status} size="sm" />
@@ -832,7 +847,10 @@ export function BookingsWorkspace({
                       )}
                     </div>
                     <div className="text-xs text-slate-700">
-                      {b.courtName} • {formatBookingSummaryTime(b, tz)}
+                      {b.courtName} • {formatBookingSummaryTime(b, tz)} •{" "}
+                      <span className="font-bold text-[#005E55]">
+                        {formatPhpAmount(b.totalAmountPhp)}
+                      </span>
                     </div>
                   </button>
                 ))}
@@ -924,6 +942,13 @@ export function BookingsWorkspace({
                     </p>
                     <p className="mt-0.5 text-xs text-slate-700">
                       {formatBookingSummaryTime(item, tz)}
+                    </p>
+                    <p className="mt-1 inline-flex items-center rounded-md bg-[#E6F7F5] px-2 py-0.5 text-xs font-extrabold text-[#005E55]">
+                      {formatPricingLineSummary(
+                        item.hourlyRatePhp,
+                        item.totalHours,
+                        item.totalAmountPhp,
+                      )}
                     </p>
                     {item.expiresAtIso && (
                       <p className="mt-1.5 flex items-center gap-1 text-xs font-bold text-amber-800">

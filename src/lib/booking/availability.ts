@@ -49,8 +49,9 @@ export async function getPublicAvailability(
     name: string;
     surface_label: string;
     image_url: string | null;
+    hourly_rate_php: number;
   }>(
-    `SELECT id, name, surface_label, image_url
+    `SELECT id, name, surface_label, image_url, hourly_rate_php
      FROM courts
      WHERE venue_id = $1
        AND is_active = true
@@ -158,6 +159,7 @@ export async function getPublicAvailability(
         name: court.name,
         surfaceLabel: court.surface_label,
         imageUrl: court.image_url,
+        hourlyRatePhp: court.hourly_rate_php,
       },
       isClosedAllDay: !hours.isOpen,
       hoursLabel: hours.hoursLabel,
@@ -176,6 +178,7 @@ export async function getPublicAvailability(
       minNoticeMinutes: venue.minNoticeMinutes,
       holdDurationMinutes: venue.holdDurationMinutes,
       approvalServiceHoursNote: venue.approvalServiceHoursNote,
+      retentionDays: venue.retentionDays,
     },
     date: opts.date,
     minDate,

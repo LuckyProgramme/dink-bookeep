@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import dotenv from "dotenv";
+import { buildAcceptedPrivacyConsent } from "../src/lib/booking/privacy";
 import { DateTime } from "luxon";
 import { Pool } from "pg";
 import { PRD_DEFAULTS } from "../src/lib/config";
@@ -141,6 +142,7 @@ async function main() {
               customerName: `Load Player ${workerId}`,
               customerEmail: `load${workerId}@example.test`,
               customerPhone: `+63917${String(1000000 + workerId).slice(0, 7)}`,
+              privacyConsent: buildAcceptedPrivacyConsent(),
             }),
           });
           const dt = performance.now() - t0;

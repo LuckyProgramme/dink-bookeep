@@ -24,6 +24,9 @@ import {
   formatClientVenueDate,
   formatClientVenueDateTime,
   formatCountdownMs,
+  formatPhpAmount,
+  formatPhpHourlyRate,
+  formatPricingLineSummary,
   formatTotalHoursLabel,
 } from "@/lib/client/format";
 import { compressReceiptImage } from "@/lib/client/image-compress";
@@ -116,6 +119,7 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
   const [uploadFeedback, setUploadFeedback] = useState<string | null>(null);
 
   const [cancelNote, setCancelNote] = useState("");
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [cancelFeedback, setCancelFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -155,6 +159,7 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
       if (res.ok) {
         const data = (await res.json()) as { booking: PrivateBookingStatusView };
         setBooking(data.booking);
+        setConfirmingCancel(false);
         setClockOffsetMs(new Date(data.booking.serverNowIso).getTime() - Date.now());
       } else if (res.status === 404) {
         setBooking(null);
@@ -295,15 +300,24 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        setActionError(data?.error?.message ?? "Could not submit cancellation request.");
+        setActionError(data?.error?.message ?? "Could not cancel reservation.");
         return;
       }
-      setBooking(data.booking as PrivateBookingStatusView);
-      setCancelFeedback(
-        "Cancellation requested — awaits admin action. Your court slot remains held until staff process the cancellation or a temporary hold expires.",
-      );
+      const updated = data.booking as PrivateBookingStatusView;
+      setBooking(updated);
+      setConfirmingCancel(false);
+      setCancelNote("");
+      if (data.cancelledImmediately || updated.status === "CANCELLED") {
+        setCancelFeedback(
+          "Your reservation has been cancelled and the court slots have been released immediately.",
+        );
+      } else {
+        setCancelFeedback(
+          "Cancellation requested — awaits admin action. Your court slot remains held until staff process the cancellation or a temporary hold expires.",
+        );
+      }
     } catch {
-      setActionError("Network error while sending cancellation request. Please try again.");
+      setActionError("Network error while cancelling reservation. Please try again.");
     } finally {
       setCancelling(false);
     }
@@ -483,6 +497,27 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
           <div className="pt-1 text-xs font-medium text-slate-600">
             Venue timezone: <span className="font-semibold text-[#001F49]">{booking.timezone}</span>
           </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#DCE3EC] pt-2.5 text-sm">
+            <span className="text-xs font-medium text-slate-600">
+              {formatPricingLineSummary(
+                booking.hourlyRatePhp,
+                booking.totalHours,
+                booking.totalAmountPhp,
+              )}
+            </span>
+            <span className="font-extrabold text-[#001F49]">
+              Total: <span className="text-[#005E55]">{formatPhpAmount(booking.totalAmountPhp)}</span>
+            </span>
+          </div>
+          {booking.privacyConsentAcceptedAtIso && (
+            <p className="text-xs text-slate-600">
+              Terms &amp; Privacy (RA 10173) accepted:{" "}
+              <span className="font-semibold text-[#001F49]">
+                {formatClientVenueDateTime(booking.privacyConsentAcceptedAtIso, booking.timezone)}
+              </span>
+              {booking.privacyConsentVersion ? ` (${booking.privacyConsentVersion})` : ""}
+            </p>
+          )}
         </div>
 
         {/* Awaiting Receipt Countdown Callout */}
@@ -544,6 +579,17 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
           </div>
         )}
 
+        {/* Cancelled Callout */}
+        {booking.status === "CANCELLED" && (
+          <div className="mt-4 rounded-xl border border-slate-300 bg-slate-100 p-4 text-sm text-slate-800">
+            <p className="font-bold text-[#001F49]">This reservation has been cancelled.</p>
+            <p className="mt-1">
+              Your court slots have been released and are available for other players to book. You
+              can submit a new booking anytime from the live availability page.
+            </p>
+          </div>
+        )}
+
         {/* Decision Reason / Re-upload Request Callout */}
         {booking.decisionReason && (
           <div
@@ -556,7 +602,10 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
             <p className="font-bold text-[#001F49]">
               {booking.status === "AWAITING_PAYMENT_PROOF"
                 ? "Staff requested a new payment receipt"
-                : "Staff note"}
+                : booking.status === "CANCELLED" &&
+                    booking.decisionReason.startsWith("Cancelled by guest")
+                  ? "Cancellation note"
+                  : "Staff note"}
             </p>
             <p className="mt-1">{booking.decisionReason}</p>
           </div>
@@ -684,6 +733,22 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
                   <span>Cancel replacement</span>
                 </button>
               )}
+            </div>
+
+            {/* Amount Due Callout */}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#00766B]/35 bg-[#E6F7F5] px-4 py-3 text-sm">
+              <div>
+                <p className="text-xs font-extrabold uppercase tracking-wide text-[#005E55]">
+                  Amount to pay via GCash
+                </p>
+                <p className="text-xs text-slate-700">
+                  {formatPhpHourlyRate(booking.hourlyRatePhp)} × {booking.totalHours}{" "}
+                  {booking.totalHours === 1 ? "hr" : "hrs"}
+                </p>
+              </div>
+              <span className="text-xl font-extrabold text-[#001F49]">
+                {formatPhpAmount(booking.totalAmountPhp)}
+              </span>
             </div>
 
             {/* GCash QR & Venue Instructions */}
@@ -836,7 +901,11 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
         {cancelFeedback && !booking.cancellationRequestedAtIso && (
           <div
             role="status"
-            className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
+            className={`mt-4 rounded-xl border p-4 text-sm font-semibold ${
+              booking.status === "CANCELLED"
+                ? "border-[#00A99A]/40 bg-[#E6F7F5] text-[#005E55]"
+                : "border-amber-300 bg-amber-50 text-amber-950"
+            }`}
           >
             {cancelFeedback}
           </div>
@@ -852,7 +921,83 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
           </div>
         )}
 
-        {/* Request Cancellation Action */}
+        {/* Instant Unpaid Cancellation (Zero Receipts Uploaded) */}
+        {booking.canCancelImmediately && (
+          <form
+            onSubmit={handleRequestCancellation}
+            className="mt-6 space-y-3 border-t border-[#DCE3EC] pt-5"
+          >
+            <div>
+              <h2 className="text-sm font-bold text-[#001F49]">Need to cancel?</h2>
+              <p className="mt-0.5 text-xs text-slate-600">
+                No payment receipt has been uploaded yet. Cancelling now releases your court slots
+                immediately.
+              </p>
+            </div>
+            <div>
+              <label htmlFor="dv-cancel-note" className="block text-xs font-medium text-slate-600">
+                Optional reason for cancelling
+              </label>
+              <input
+                id="dv-cancel-note"
+                type="text"
+                maxLength={300}
+                disabled={cancelling}
+                value={cancelNote}
+                onChange={(e) => setCancelNote(e.target.value)}
+                placeholder="Reason for cancelling (optional)"
+                className="mt-1 min-h-[44px] w-full rounded-lg border border-[#DCE3EC] px-3 text-sm disabled:opacity-60"
+              />
+            </div>
+
+            {!confirmingCancel ? (
+              <button
+                type="button"
+                disabled={cancelling}
+                onClick={() => {
+                  setActionError(null);
+                  setConfirmingCancel(true);
+                }}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-4 text-sm font-bold text-rose-900 hover:bg-rose-100 disabled:opacity-60"
+              >
+                Cancel reservation
+              </button>
+            ) : (
+              <div
+                role="alertdialog"
+                aria-label="Confirm reservation cancellation"
+                className="space-y-3 rounded-xl border border-rose-300 bg-rose-50 p-3.5 text-sm text-rose-950"
+              >
+                <p className="font-bold">
+                  Are you sure you want to cancel this reservation?
+                </p>
+                <p className="text-xs text-rose-900">
+                  Your court slots will be released immediately and this hold cannot be restored.
+                </p>
+                <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                  <button
+                    type="button"
+                    disabled={cancelling}
+                    onClick={() => setConfirmingCancel(false)}
+                    className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-[#DCE3EC] bg-white px-4 text-xs font-bold text-[#001F49] hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    Keep reservation
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={cancelling}
+                    className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-rose-700 px-4 text-xs font-bold text-white hover:bg-rose-800 disabled:opacity-60"
+                  >
+                    {cancelling && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                    <span>{cancelling ? "Cancelling..." : "Yes, cancel now"}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </form>
+        )}
+
+        {/* Request Cancellation Action (Confirmed booking without receipt) */}
         {booking.canRequestCancellation && !booking.cancellationRequestedAtIso && (
           <form
             onSubmit={handleRequestCancellation}

@@ -7,6 +7,8 @@ export const PRD_DEFAULTS = {
   bookingWindowDays: 30,
   minNoticeMinutes: 60,
   holdDurationMinutes: 15,
+  currency: "PHP",
+  defaultHourlyRatePhp: 500,
   defaultRetentionDays: 30,
   privateTokenRetentionDaysAfterEnd: 30,
   adminSessionCookieName: "dv_admin_session",

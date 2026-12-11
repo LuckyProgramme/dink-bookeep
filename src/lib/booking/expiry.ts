@@ -3,7 +3,7 @@ import { getPool, lockCourts, withTransaction } from "@/lib/db";
 import { writeAuditEvent } from "@/lib/audit";
 import { buildNotificationSubject, type EmailTemplatePayload } from "@/lib/email/templates";
 import { getServerNow } from "@/lib/time";
-import type { BookingStatus } from "./types";
+import type { BookingCurrency, BookingStatus } from "./types";
 
 interface ExpiredBookingRow {
   id: string;
@@ -18,6 +18,9 @@ interface ExpiredBookingRow {
   starts_at: Date;
   ends_at: Date;
   slot_starts: Date[];
+  currency: BookingCurrency;
+  hourly_rate_php: number;
+  total_amount_php: number;
   expires_at: Date;
   row_version: number;
 }
@@ -49,6 +52,9 @@ export async function expireDuePendingBookingsForCourts(
        b.starts_at,
        b.ends_at,
        b.slot_starts,
+       b.currency,
+       b.hourly_rate_php,
+       b.total_amount_php,
        b.expires_at,
        b.row_version
      FROM bookings b
@@ -109,6 +115,9 @@ export async function expireDuePendingBookingsForCourts(
       endsAtIso: row.ends_at.toISOString(),
       slotStartsIso: row.slot_starts.map((d) => d.toISOString()),
       customerName: row.customer_name,
+      currency: row.currency,
+      hourlyRatePhp: row.hourly_rate_php,
+      totalAmountPhp: row.total_amount_php,
     };
 
     await client.query(

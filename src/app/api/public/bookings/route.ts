@@ -45,7 +45,8 @@ export async function POST(req: NextRequest) {
       return res;
     } catch (err) {
       if (
-        (err instanceof ConflictError && err.code === "SLOT_UNAVAILABLE") ||
+        (err instanceof ConflictError &&
+          (err.code === "SLOT_UNAVAILABLE" || err.code === "PRICE_CHANGED")) ||
         (err instanceof AppError && err.code === "MAX_SLOTS_EXCEEDED")
       ) {
         const venue = await getPrimaryVenue(pool);

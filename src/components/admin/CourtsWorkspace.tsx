@@ -3,15 +3,21 @@
 import { DateTime } from "luxon";
 import { useCallback, useState } from "react";
 import { AlertCircle, Lock, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { MAX_HOURLY_RATE_PHP, MIN_HOURLY_RATE_PHP } from "@/lib/booking/pricing";
 import type { ScheduleConflictItem } from "@/lib/booking/config-service";
 import { adminFetch, ClientApiError } from "@/lib/client/admin-api";
-import { formatClientTimeRange, formatClientVenueDate } from "@/lib/client/format";
+import {
+  formatClientTimeRange,
+  formatClientVenueDate,
+  formatPhpHourlyRate,
+} from "@/lib/client/format";
 
 export interface CourtAdminItem {
   id: string;
   name: string;
   surfaceLabel: string;
   imageUrl: string | null;
+  hourlyRatePhp: number;
   isActive: boolean;
   sortOrder: number;
   rowVersion: number;
@@ -71,6 +77,12 @@ export function CourtsWorkspace({
   // Add Court Form
   const [newCourtName, setNewCourtName] = useState("");
   const [newCourtSurface, setNewCourtSurface] = useState("Indoor court");
+  const [newCourtRate, setNewCourtRate] = useState("500");
+
+  // Court Inline Pricing Drafts
+  const [rateDrafts, setRateDrafts] = useState<Record<string, string>>(() =>
+    Object.fromEntries(initialCourts.map((c) => [c.id, String(c.hourlyRatePhp)])),
+  );
 
   // Court Hours Draft
   const selectedCourt = courts.find((c) => c.id === selectedCourtId) ?? courts[0] ?? null;
@@ -100,6 +112,7 @@ export function CourtsWorkspace({
     setCourts(cRes.courts);
     setBlocks(bRes.blocks);
     setClosures(clRes.closures);
+    setRateDrafts(Object.fromEntries(cRes.courts.map((c) => [c.id, String(c.hourlyRatePhp)])));
     const active = cRes.courts.find((c) => c.id === selectedCourtId) ?? cRes.courts[0];
     if (active) {
       setSelectedCourtId(active.id);
@@ -145,11 +158,64 @@ export function CourtsWorkspace({
     }
   };
 
-  const handleAddCourt = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
+  const parseWholePesoRate = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    if (
+      !Number.isInteger(parsed) ||
+      parsed < MIN_HOURLY_RATE_PHP ||
+      parsed > MAX_HOURLY_RATE_PHP
+    ) {
+      return null;
+    }
+    return parsed;
+  };
+
+  const handleSaveCourtRate = async (court: CourtAdminItem) => {
     setError(null);
     setConflicts([]);
+    setNotice(null);
+    const parsedRate = parseWholePesoRate(rateDrafts[court.id] ?? "");
+    if (parsedRate === null) {
+      setError(
+        `Hourly rate for ${court.name} must be a whole peso amount between ₱${MIN_HOURLY_RATE_PHP} and ₱${MAX_HOURLY_RATE_PHP.toLocaleString("en-PH")}.`,
+      );
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await adminFetch(`/api/admin/courts/${court.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          rowVersion: court.rowVersion,
+          hourlyRatePhp: parsedRate,
+        }),
+      });
+      setNotice(`Updated ${court.name} hourly rate to ${formatPhpHourlyRate(parsedRate)}.`);
+      await refreshAll();
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddCourt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setConflicts([]);
+    setNotice(null);
+    const parsedRate = parseWholePesoRate(newCourtRate);
+    if (parsedRate === null) {
+      setError(
+        `Hourly rate must be a whole peso amount between ₱${MIN_HOURLY_RATE_PHP} and ₱${MAX_HOURLY_RATE_PHP.toLocaleString("en-PH")}.`,
+      );
+      return;
+    }
+
+    setBusy(true);
     try {
       await adminFetch("/api/admin/courts", {
         method: "POST",
@@ -157,12 +223,16 @@ export function CourtsWorkspace({
           name: newCourtName.trim(),
           surfaceLabel: newCourtSurface.trim(),
           imageUrl: "/brand/court-01.jpg",
+          hourlyRatePhp: parsedRate,
           isActive: true,
           sortOrder: courts.length + 1,
         }),
       });
       setNewCourtName("");
-      setNotice("New court added with default daily 06:00–22:00 operating hours.");
+      setNewCourtRate("500");
+      setNotice(
+        `New court added at ${formatPhpHourlyRate(parsedRate)} with default daily 06:00–22:00 operating hours.`,
+      );
       await refreshAll();
     } catch (err) {
       handleApiError(err);
@@ -352,7 +422,12 @@ export function CourtsWorkspace({
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="font-bold text-[#001F49]">{c.name}</h3>
-                  <p className="text-xs text-slate-600">{c.surfaceLabel}</p>
+                  <p className="text-xs text-slate-600">
+                    {c.surfaceLabel} •{" "}
+                    <span className="font-bold text-[#005E55]">
+                      {formatPhpHourlyRate(c.hourlyRatePhp)}
+                    </span>
+                  </p>
                 </div>
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
@@ -362,6 +437,49 @@ export function CourtsWorkspace({
                   {c.isActive ? "Active" : "Inactive"}
                 </span>
               </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSaveCourtRate(c);
+                }}
+                className="mt-3 flex items-end gap-2 border-t border-[#DCE3EC] pt-3"
+              >
+                <div className="min-w-0 flex-1">
+                  <label
+                    htmlFor={`court-rate-${c.id}`}
+                    className="block text-[11px] font-bold uppercase tracking-wide text-slate-600"
+                  >
+                    Hourly rate (₱)
+                  </label>
+                  <input
+                    id={`court-rate-${c.id}`}
+                    type="number"
+                    min={MIN_HOURLY_RATE_PHP}
+                    max={MAX_HOURLY_RATE_PHP}
+                    step={1}
+                    inputMode="numeric"
+                    required
+                    value={rateDrafts[c.id] ?? String(c.hourlyRatePhp)}
+                    onChange={(e) =>
+                      setRateDrafts((prev) => ({ ...prev, [c.id]: e.target.value }))
+                    }
+                    className="mt-1 min-h-[38px] w-full rounded-lg border border-[#DCE3EC] bg-white px-2.5 text-sm font-semibold text-[#001F49]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={
+                    busy ||
+                    (rateDrafts[c.id] ?? String(c.hourlyRatePhp)).trim() ===
+                      String(c.hourlyRatePhp)
+                  }
+                  className="inline-flex min-h-[38px] shrink-0 items-center rounded-lg bg-[#00766B] px-3 text-xs font-bold text-white hover:bg-[#005E55] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Save rate
+                </button>
+              </form>
+
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -412,6 +530,23 @@ export function CourtsWorkspace({
               value={newCourtSurface}
               onChange={(e) => setNewCourtSurface(e.target.value)}
               className="mt-1 min-h-[44px] rounded-lg border border-[#DCE3EC] px-3 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="new-court-rate" className="block text-xs font-bold text-[#001F49]">
+              Hourly rate (₱)
+            </label>
+            <input
+              id="new-court-rate"
+              type="number"
+              min={MIN_HOURLY_RATE_PHP}
+              max={MAX_HOURLY_RATE_PHP}
+              step={1}
+              inputMode="numeric"
+              required
+              value={newCourtRate}
+              onChange={(e) => setNewCourtRate(e.target.value)}
+              className="mt-1 min-h-[44px] w-32 rounded-lg border border-[#DCE3EC] px-3 text-sm"
             />
           </div>
           <button

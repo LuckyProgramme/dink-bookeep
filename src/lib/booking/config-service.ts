@@ -335,11 +335,12 @@ export async function listCourtsAdmin(pool: Pool = getPool()) {
     name: string;
     surface_label: string;
     image_url: string | null;
+    hourly_rate_php: number;
     is_active: boolean;
     sort_order: number;
     row_version: number;
   }>(
-    `SELECT id, name, surface_label, image_url, is_active, sort_order, row_version
+    `SELECT id, name, surface_label, image_url, hourly_rate_php, is_active, sort_order, row_version
      FROM courts
      WHERE venue_id = $1
      ORDER BY sort_order ASC, name ASC`,
@@ -381,6 +382,7 @@ export async function listCourtsAdmin(pool: Pool = getPool()) {
     name: c.name,
     surfaceLabel: c.surface_label,
     imageUrl: c.image_url,
+    hourlyRatePhp: c.hourly_rate_php,
     isActive: c.is_active,
     sortOrder: c.sort_order,
     rowVersion: c.row_version,
@@ -395,6 +397,7 @@ export async function createCourtAdmin(
     name: string;
     surfaceLabel: string;
     imageUrl?: string | null;
+    hourlyRatePhp: number;
     isActive: boolean;
     sortOrder: number;
   },
@@ -402,10 +405,18 @@ export async function createCourtAdmin(
   return withTransaction(async (client) => {
     const venue = await getPrimaryVenue(client);
     const res = await client.query<{ id: string }>(
-      `INSERT INTO courts (venue_id, name, surface_label, image_url, is_active, sort_order)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO courts (venue_id, name, surface_label, image_url, hourly_rate_php, is_active, sort_order)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING id`,
-      [venue.id, input.name, input.surfaceLabel, input.imageUrl ?? null, input.isActive, input.sortOrder],
+      [
+        venue.id,
+        input.name,
+        input.surfaceLabel,
+        input.imageUrl ?? null,
+        input.hourlyRatePhp,
+        input.isActive,
+        input.sortOrder,
+      ],
     );
     const courtId = res.rows[0]!.id;
 
@@ -440,6 +451,7 @@ export async function updateCourtAdmin(
     name?: string;
     surfaceLabel?: string;
     imageUrl?: string | null;
+    hourlyRatePhp?: number;
     isActive?: boolean;
     sortOrder?: number;
     weeklyHours?: Array<{
@@ -474,6 +486,7 @@ export async function updateCourtAdmin(
       name: string;
       surface_label: string;
       image_url: string | null;
+      hourly_rate_php: number;
       is_active: boolean;
       sort_order: number;
       row_version: number;
@@ -611,22 +624,25 @@ export async function updateCourtAdmin(
       }
     }
 
+    const nextHourlyRatePhp = input.hourlyRatePhp ?? current.hourly_rate_php;
     const nextVersion = current.row_version + 1;
     await client.query(
       `UPDATE courts
        SET name = $2,
            surface_label = $3,
            image_url = $4,
-           is_active = $5,
-           sort_order = $6,
-           row_version = $7,
-           updated_at = $8
+           hourly_rate_php = $5,
+           is_active = $6,
+           sort_order = $7,
+           row_version = $8,
+           updated_at = $9
        WHERE id = $1`,
       [
         courtId,
         input.name ?? current.name,
         input.surfaceLabel ?? current.surface_label,
         input.imageUrl !== undefined ? input.imageUrl : current.image_url,
+        nextHourlyRatePhp,
         input.isActive !== undefined ? input.isActive : current.is_active,
         input.sortOrder !== undefined ? input.sortOrder : current.sort_order,
         nextVersion,
@@ -641,9 +657,14 @@ export async function updateCourtAdmin(
       entityType: "court",
       entityId: courtId,
       action: "COURT_UPDATED",
-      previousValue: { name: current.name, isActive: current.is_active },
+      previousValue: {
+        name: current.name,
+        hourlyRatePhp: current.hourly_rate_php,
+        isActive: current.is_active,
+      },
       newValue: {
         name: input.name ?? current.name,
+        hourlyRatePhp: nextHourlyRatePhp,
         isActive: input.isActive ?? current.is_active,
         weeklyHoursUpdated: Boolean(input.weeklyHours),
       },

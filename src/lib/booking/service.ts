@@ -15,13 +15,17 @@ import { type AllowedImageMime, validateImageBuffer } from "@/lib/image-validati
 import { addDays, addMinutes, getServerNow } from "@/lib/time";
 import { normalizeEmail, normalizeFullName, normalizePhone } from "@/lib/validation";
 import { expireDuePendingBookingsForCourts } from "./expiry";
+import { buildGuestSelfCancelReason, evaluateGuestCancellationMode } from "./cancellation";
 import { getPrimaryVenue, validateBookingSlotsAgainstPolicy } from "./policy";
+import { calculateBookingPricing, formatPhpHourlyRate } from "./pricing";
+import { PRIVACY_CONSENT_VERSION, type PrivacyConsentPayload } from "./privacy";
 import {
   SLOT_DURATION_MINUTES,
   mergeSlotStartsIntoRanges,
   type BookingTimeRange,
 } from "./slots";
 import type {
+  BookingCurrency,
   BookingReceiptSummary,
   BookingStatus,
   PrivateBookingStatusView,
@@ -33,6 +37,8 @@ export interface CreateGuestBookingInput {
   customerName: string;
   customerEmail: string;
   customerPhone: string;
+  expectedHourlyRatePhp?: number;
+  privacyConsent: PrivacyConsentPayload;
 }
 
 export interface GuestBookingCreateResult {
@@ -48,6 +54,9 @@ export interface GuestBookingCreateResult {
   slotStartsIso: string[];
   ranges: BookingTimeRange[];
   totalHours: number;
+  currency: BookingCurrency;
+  hourlyRatePhp: number;
+  totalAmountPhp: number;
   expiresAtIso: string;
   privateStatusUrl: string;
   rawToken: string;
@@ -69,6 +78,16 @@ export async function createGuestBookingRequest(
     throw new ValidationError("Select at least one time slot.");
   }
 
+  if (
+    !input.privacyConsent ||
+    input.privacyConsent.accepted !== true ||
+    input.privacyConsent.version !== PRIVACY_CONSENT_VERSION
+  ) {
+    throw new ValidationError(
+      "You must agree to the Terms of Service and acknowledge the Privacy Notice before booking.",
+    );
+  }
+
   const now = getServerNow(nowOverride);
   const normalizedName = normalizeFullName(input.customerName);
   const normalizedEmail = normalizeEmail(input.customerEmail);
@@ -81,6 +100,10 @@ export async function createGuestBookingRequest(
     customerName: normalizedName,
     customerEmail: normalizedEmail,
     customerPhone: normalizedPhone,
+    privacyConsentVersion: input.privacyConsent.version,
+    ...(input.expectedHourlyRatePhp !== undefined
+      ? { expectedHourlyRatePhp: input.expectedHourlyRatePhp }
+      : {}),
   };
   const payloadHash = canonicalJsonHash(canonicalPayload);
 
@@ -133,6 +156,7 @@ export async function createGuestBookingRequest(
     const venue = await getPrimaryVenue(client);
     const {
       courtName,
+      courtHourlyRatePhp,
       slotStartsUtc,
       slotLocals,
       firstSlotStart,
@@ -144,6 +168,22 @@ export async function createGuestBookingRequest(
       now,
       mode: "GUEST",
     });
+
+    if (
+      input.expectedHourlyRatePhp !== undefined &&
+      input.expectedHourlyRatePhp !== courtHourlyRatePhp
+    ) {
+      throw new ConflictError(
+        "PRICE_CHANGED",
+        `The hourly rate for ${courtName} was updated to ${formatPhpHourlyRate(courtHourlyRatePhp)}. Please review the updated total and confirm again.`,
+        {
+          previousHourlyRatePhp: input.expectedHourlyRatePhp,
+          currentHourlyRatePhp: courtHourlyRatePhp,
+        },
+      );
+    }
+
+    const pricing = calculateBookingPricing(courtHourlyRatePhp, slotStartsUtc.length);
 
     const holdCandidate = addMinutes(now, venue.holdDurationMinutes);
     const expiresAt =
@@ -163,8 +203,10 @@ export async function createGuestBookingRequest(
     const bookingRes = await client.query<{ id: string }>(
       `INSERT INTO bookings (
          venue_id, court_id, reference, customer_name, customer_email, customer_phone,
-         starts_at, ends_at, slot_starts, status, source, expires_at, policy_version
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'AWAITING_PAYMENT_PROOF', 'GUEST_WEB', $10, $11)
+         starts_at, ends_at, slot_starts, currency, hourly_rate_php, total_amount_php,
+         status, source, expires_at, policy_version,
+         privacy_consent_accepted_at, privacy_consent_version
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'AWAITING_PAYMENT_PROOF', 'GUEST_WEB', $13, $14, $15, $16)
        RETURNING id`,
       [
         venue.id,
@@ -176,8 +218,13 @@ export async function createGuestBookingRequest(
         firstSlotStart,
         lastSlotEnd,
         slotStartsUtc,
+        pricing.currency,
+        pricing.hourlyRatePhp,
+        pricing.totalAmountPhp,
         expiresAt,
         venue.policyVersion,
+        now,
+        input.privacyConsent.version,
       ],
     );
     const bookingId = bookingRes.rows[0]!.id;
@@ -235,9 +282,14 @@ export async function createGuestBookingRequest(
         endsAt: lastSlotEnd.toISOString(),
         slots: slotLocals,
         totalHours,
+        currency: pricing.currency,
+        hourlyRatePhp: pricing.hourlyRatePhp,
+        totalAmountPhp: pricing.totalAmountPhp,
         status: "AWAITING_PAYMENT_PROOF",
         expiresAt: expiresAt.toISOString(),
         policyVersion: venue.policyVersion,
+        privacyConsentVersion: input.privacyConsent.version,
+        privacyConsentAcceptedAt: now.toISOString(),
       },
     });
 
@@ -252,6 +304,9 @@ export async function createGuestBookingRequest(
       expiresAtIso: expiresAt.toISOString(),
       customerName: normalizedName,
       paymentInstructions: venue.paymentInstructions,
+      currency: pricing.currency,
+      hourlyRatePhp: pricing.hourlyRatePhp,
+      totalAmountPhp: pricing.totalAmountPhp,
     };
 
     await client.query(
@@ -282,6 +337,9 @@ export async function createGuestBookingRequest(
       slotStartsIso,
       ranges,
       totalHours,
+      currency: pricing.currency,
+      hourlyRatePhp: pricing.hourlyRatePhp,
+      totalAmountPhp: pricing.totalAmountPhp,
       expiresAtIso: expiresAt.toISOString(),
     };
 
@@ -373,6 +431,11 @@ export async function getPrivateBookingStatus(
     starts_at: Date;
     ends_at: Date;
     slot_starts: Date[];
+    currency: BookingCurrency;
+    hourly_rate_php: number;
+    total_amount_php: number;
+    privacy_consent_accepted_at: Date | null;
+    privacy_consent_version: string | null;
     expires_at: Date | null;
     checked_in_at: Date | null;
     cancellation_requested_at: Date | null;
@@ -383,7 +446,10 @@ export async function getPrivateBookingStatus(
        b.id, b.reference, b.status, b.court_id,
        c.name AS court_name, c.surface_label,
        v.name AS venue_name, v.timezone,
-       b.starts_at, b.ends_at, b.slot_starts, b.expires_at, b.checked_in_at,
+       b.starts_at, b.ends_at, b.slot_starts,
+       b.currency, b.hourly_rate_php, b.total_amount_php,
+       b.privacy_consent_accepted_at, b.privacy_consent_version,
+       b.expires_at, b.checked_in_at,
        b.cancellation_requested_at, b.cancellation_request_note, b.decision_reason
      FROM bookings b
      JOIN courts c ON c.id = b.court_id
@@ -437,13 +503,14 @@ export async function getPrivateBookingStatus(
       Boolean(row.expires_at && now.getTime() < row.expires_at.getTime())) ||
     row.status === "PENDING";
 
-  const hasUploadedReceipt = receiptsRes.rows.length > 0;
-  const canRequestCancellation =
-    !hasUploadedReceipt &&
-    (row.status === "AWAITING_PAYMENT_PROOF" ||
-      row.status === "PENDING" ||
-      row.status === "CONFIRMED") &&
-    now.getTime() < row.starts_at.getTime();
+  const cancellationMode = evaluateGuestCancellationMode({
+    status: row.status,
+    receiptCount: receiptsRes.rows.length,
+    startsAt: row.starts_at,
+    now,
+  });
+  const canCancelImmediately = cancellationMode === "IMMEDIATE";
+  const canRequestCancellation = cancellationMode === "REQUEST_ADMIN";
 
   const slotStartsIso =
     row.slot_starts && row.slot_starts.length > 0
@@ -465,6 +532,13 @@ export async function getPrivateBookingStatus(
     slotStartsIso,
     ranges,
     totalHours: slotStartsIso.length,
+    currency: row.currency,
+    hourlyRatePhp: row.hourly_rate_php,
+    totalAmountPhp: row.total_amount_php,
+    privacyConsentAcceptedAtIso: row.privacy_consent_accepted_at
+      ? row.privacy_consent_accepted_at.toISOString()
+      : null,
+    privacyConsentVersion: row.privacy_consent_version,
     expiresAtIso: row.expires_at ? row.expires_at.toISOString() : null,
     checkedInAtIso: row.checked_in_at ? row.checked_in_at.toISOString() : null,
     cancellationRequestedAtIso: row.cancellation_requested_at
@@ -477,6 +551,7 @@ export async function getPrivateBookingStatus(
     currentReceipt,
     receiptHistoryCount: receiptsRes.rows.length,
     canUploadReceipt,
+    canCancelImmediately,
     canRequestCancellation,
     serverNowIso: now.toISOString(),
   };
@@ -523,6 +598,9 @@ export async function uploadBookingReceipt(
       starts_at: Date;
       ends_at: Date;
       slot_starts: Date[];
+      currency: BookingCurrency;
+      hourly_rate_php: number;
+      total_amount_php: number;
       expires_at: Date | null;
       customer_name: string;
       customer_email: string;
@@ -533,7 +611,8 @@ export async function uploadBookingReceipt(
       admin_notification_email: string;
     }>(
       `SELECT
-         b.id, b.reference, b.status, b.starts_at, b.ends_at, b.slot_starts, b.expires_at,
+         b.id, b.reference, b.status, b.starts_at, b.ends_at, b.slot_starts,
+         b.currency, b.hourly_rate_php, b.total_amount_php, b.expires_at,
          b.customer_name, b.customer_email, b.row_version,
          c.name AS court_name, v.name AS venue_name, v.timezone, v.admin_notification_email
        FROM bookings b
@@ -649,6 +728,9 @@ export async function uploadBookingReceipt(
       slotStartsIso: booking.slot_starts.map((d) => d.toISOString()),
       customerName: booking.customer_name,
       paymentReference: cleanRefNote,
+      currency: booking.currency,
+      hourlyRatePhp: booking.hourly_rate_php,
+      totalAmountPhp: booking.total_amount_php,
     };
 
     const privateStatusUrl = `${getEnv().appBaseUrl}/booking/access#${rawToken!.trim()}`;
@@ -739,7 +821,11 @@ export async function requestBookingCancellation(
   rawToken: string | undefined | null,
   note?: string,
   nowOverride?: Date,
-): Promise<{ statusView: PrivateBookingStatusView; alreadyRequested: boolean }> {
+): Promise<{
+  statusView: PrivateBookingStatusView;
+  alreadyRequested: boolean;
+  cancelledImmediately: boolean;
+}> {
   const now = getServerNow(nowOverride);
   const bookingId = await verifyPrivateBookingToken(pool, rawToken, now);
   if (!bookingId) {
@@ -748,7 +834,7 @@ export async function requestBookingCancellation(
 
   const cleanNote = note?.trim() ? note.trim().slice(0, 300) : null;
 
-  const alreadyRequested = await withTransaction(async (client) => {
+  const txResult = await withTransaction(async (client) => {
     const preRes = await client.query<{ court_id: string }>(
       `SELECT court_id FROM bookings WHERE id = $1`,
       [bookingId],
@@ -768,8 +854,12 @@ export async function requestBookingCancellation(
       starts_at: Date;
       ends_at: Date;
       slot_starts: Date[];
+      currency: BookingCurrency;
+      hourly_rate_php: number;
+      total_amount_php: number;
       customer_name: string;
       cancellation_requested_at: Date | null;
+      decided_by_admin_id: string | null;
       row_version: number;
       court_name: string;
       venue_name: string;
@@ -778,7 +868,8 @@ export async function requestBookingCancellation(
     }>(
       `SELECT
          b.id, b.reference, b.status, b.starts_at, b.ends_at, b.slot_starts,
-         b.customer_name, b.cancellation_requested_at, b.row_version,
+         b.currency, b.hourly_rate_php, b.total_amount_php,
+         b.customer_name, b.cancellation_requested_at, b.decided_by_admin_id, b.row_version,
          c.name AS court_name, v.name AS venue_name, v.timezone, v.admin_notification_email
        FROM bookings b
        JOIN courts c ON c.id = b.court_id
@@ -793,8 +884,12 @@ export async function requestBookingCancellation(
       throw new NotFoundError("Booking link is invalid, expired, or no longer active.", "BOOKING_NOT_FOUND");
     }
 
+    if (booking.status === "CANCELLED" && booking.decided_by_admin_id === null) {
+      return { alreadyRequested: false, cancelledImmediately: true };
+    }
+
     if (booking.cancellation_requested_at) {
-      return true;
+      return { alreadyRequested: true, cancelledImmediately: false };
     }
 
     if (
@@ -804,7 +899,7 @@ export async function requestBookingCancellation(
     ) {
       throw new ConflictError(
         "INVALID_BOOKING_STATE",
-        `Cannot request cancellation because this booking is ${booking.status.toLowerCase()}.`,
+        `Cannot cancel this reservation because it is ${booking.status.toLowerCase()}.`,
       );
     }
 
@@ -812,21 +907,69 @@ export async function requestBookingCancellation(
       `SELECT COUNT(*)::text AS count FROM booking_receipts WHERE booking_id = $1`,
       [booking.id],
     );
-    if (Number(receiptCountRes.rows[0]?.count ?? "0") > 0) {
+    const receiptCount = Number(receiptCountRes.rows[0]?.count ?? "0");
+    if (receiptCount > 0) {
       throw new ConflictError(
         "RECEIPT_ALREADY_SUBMITTED",
-        "Cancellation requests are unavailable once a payment receipt has been submitted.",
+        "Online cancellation is unavailable once a payment receipt has been submitted.",
       );
     }
 
     if (now.getTime() >= booking.starts_at.getTime()) {
       throw new ConflictError(
         "BOOKING_ALREADY_STARTED",
-        "Cancellation requests must be submitted before the scheduled booking start time.",
+        "Cancellations must be submitted before the scheduled booking start time.",
       );
     }
 
+    const mode = evaluateGuestCancellationMode({
+      status: booking.status,
+      receiptCount,
+      startsAt: booking.starts_at,
+      now,
+    });
+
     const newVersion = booking.row_version + 1;
+
+    if (mode === "IMMEDIATE") {
+      const cancelReason = buildGuestSelfCancelReason(cleanNote);
+
+      await client.query(
+        `UPDATE bookings
+         SET status = 'CANCELLED',
+             expires_at = NULL,
+             decision_reason = $2,
+             decided_at = $3,
+             row_version = $4,
+             updated_at = $3
+         WHERE id = $1`,
+        [booking.id, cancelReason, now, newVersion],
+      );
+
+      await client.query(
+        `UPDATE allocations
+         SET is_active = false,
+             released_at = $2
+         WHERE booking_id = $1 AND is_active = true`,
+        [booking.id, now],
+      );
+
+      await writeAuditEvent(client, {
+        actorType: "GUEST",
+        actorLabel: "guest",
+        entityType: "booking",
+        entityId: booking.id,
+        bookingId: booking.id,
+        action: "BOOKING_CANCELLED_BY_GUEST",
+        reason: cancelReason,
+        previousValue: { status: booking.status, rowVersion: booking.row_version },
+        newValue: { status: "CANCELLED", rowVersion: newVersion },
+        metadata: { reference: booking.reference, hasCancellationNote: Boolean(cleanNote) },
+      });
+
+      return { alreadyRequested: false, cancelledImmediately: true };
+    }
+
     await client.query(
       `UPDATE bookings
        SET cancellation_requested_at = $2,
@@ -861,6 +1004,9 @@ export async function requestBookingCancellation(
       slotStartsIso: booking.slot_starts.map((d) => d.toISOString()),
       customerName: booking.customer_name,
       cancellationNote: cleanNote,
+      currency: booking.currency,
+      hourlyRatePhp: booking.hourly_rate_php,
+      totalAmountPhp: booking.total_amount_php,
     };
 
     await client.query(
@@ -878,9 +1024,13 @@ export async function requestBookingCancellation(
       ],
     );
 
-    return false;
+    return { alreadyRequested: false, cancelledImmediately: false };
   }, pool);
 
   const statusView = await getPrivateBookingStatus(pool, rawToken, now);
-  return { statusView, alreadyRequested };
+  return {
+    statusView,
+    alreadyRequested: txResult.alreadyRequested,
+    cancelledImmediately: txResult.cancelledImmediately,
+  };
 }

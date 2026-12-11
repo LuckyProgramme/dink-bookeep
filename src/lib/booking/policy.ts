@@ -220,6 +220,7 @@ export async function resolveCourtEffectiveHoursForDate(
 
 export interface ValidatedSlotsResult {
   courtName: string;
+  courtHourlyRatePhp: number;
   isActive: boolean;
   localDate: string;
   slotStartsUtc: Date[];
@@ -289,9 +290,10 @@ export async function validateBookingSlotsAgainstPolicy(
   const courtRes = await client.query<{
     id: string;
     name: string;
+    hourly_rate_php: number;
     is_active: boolean;
     venue_id: string;
-  }>(`SELECT id, name, is_active, venue_id FROM courts WHERE id = $1`, [courtId]);
+  }>(`SELECT id, name, hourly_rate_php, is_active, venue_id FROM courts WHERE id = $1`, [courtId]);
   const court = courtRes.rows[0];
   if (!court || court.venue_id !== venue.id) {
     throw new NotFoundError("Selected court was not found.");
@@ -428,6 +430,7 @@ export async function validateBookingSlotsAgainstPolicy(
 
   return {
     courtName: court.name,
+    courtHourlyRatePhp: court.hourly_rate_php,
     isActive: court.is_active,
     localDate,
     slotStartsUtc,

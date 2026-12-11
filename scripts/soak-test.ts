@@ -15,6 +15,7 @@ import {
 } from "../src/lib/booking/admin-service";
 import { getPublicAvailability } from "../src/lib/booking/availability";
 import { sweepAllExpiredPendingBookings } from "../src/lib/booking/expiry";
+import { buildAcceptedPrivacyConsent } from "../src/lib/booking/privacy";
 import type { AdminSessionContext } from "../src/lib/auth/admin";
 
 const SOAK_PNG = Buffer.from(
@@ -108,21 +109,21 @@ async function main() {
           customerName: `Soak Tester ${cycles}`,
           customerEmail: `soak${cycles}@example.test`,
           customerPhone: "+639175551234",
+          privacyConsent: buildAcceptedPrivacyConsent(),
         },
         `soak-${cycles}-${crypto.randomUUID()}`,
       );
       creates++;
 
       if (cycles % 3 === 0) {
-        await requestBookingCancellation(pool, created.rawToken, "Soak cancel req");
-        const cancelled = await cancelBooking(
+        const cancelRes = await requestBookingCancellation(
           pool,
-          adminCtx,
-          created.bookingId,
-          2,
-          "Soak admin cancel",
+          created.rawToken,
+          "Soak immediate cancel",
         );
-        if (cancelled.status === "CANCELLED") cancels++;
+        if (cancelRes.cancelledImmediately && cancelRes.statusView.status === "CANCELLED") {
+          cancels++;
+        }
       } else if (cycles % 3 === 1) {
         await uploadBookingReceipt(pool, created.rawToken, {
           buffer: SOAK_PNG,

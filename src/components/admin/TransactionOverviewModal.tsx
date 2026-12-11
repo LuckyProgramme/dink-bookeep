@@ -30,6 +30,7 @@ import {
   formatBookingRangesList,
   formatClientVenueDate,
   formatClientVenueDateTime,
+  formatPricingLineSummary,
   formatTotalHoursLabel,
 } from "@/lib/client/format";
 import {
@@ -458,6 +459,9 @@ export function TransactionOverviewModal({
                       ))}
                     </div>
                     <p className="text-slate-600">{formatTotalHoursLabel(b.totalHours)}</p>
+                    <p className="font-bold text-[#005E55]">
+                      {formatPricingLineSummary(b.hourlyRatePhp, b.totalHours, b.totalAmountPhp)}
+                    </p>
                     <p className="text-[11px] text-slate-500">
                       Source: {b.source === "ADMIN_MANUAL" ? "Manual / Walk-in" : "Guest web"} • v
                       {b.rowVersion}
@@ -497,6 +501,12 @@ export function TransactionOverviewModal({
                       <p className="pt-1 text-slate-700">
                         <span className="font-semibold text-[#001F49]">Note:</span>{" "}
                         {b.decisionReason}
+                      </p>
+                    )}
+                    {b.privacyConsentAcceptedAtIso && (
+                      <p className="pt-1 text-[11px] font-semibold text-[#005E55]">
+                        Terms &amp; Privacy consent: {b.privacyConsentVersion ?? "TOS-RA10173"} •{" "}
+                        {formatClientVenueDateTime(b.privacyConsentAcceptedAtIso, timezone)}
                       </p>
                     )}
                   </div>
