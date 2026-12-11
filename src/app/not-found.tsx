@@ -16,7 +16,7 @@ export default function NotFoundPage() {
             The page you are looking for does not exist or may have moved.
           </p>
           <Link
-            href="/"
+            href="/book"
             className="mt-6 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#00766B] px-5 text-sm font-bold text-white hover:bg-[#005E55]"
           >
             Book a Court

@@ -415,7 +415,7 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
 
           <div className="mt-6 border-t border-[#DCE3EC] pt-4 text-center">
             <Link
-              href="/"
+              href="/book"
               className="inline-flex min-h-[44px] items-center justify-center text-sm font-bold text-[#00766B] hover:underline"
             >
               Return to Book a Court
@@ -757,7 +757,7 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={qrImageSrc}
-                  alt="DinkVision GCash payment QR code"
+                  alt="BookNPickle GCash payment QR code"
                   className="h-auto max-h-60 w-full max-w-[200px] rounded-lg object-contain"
                 />
                 <a
@@ -1059,7 +1059,7 @@ export function BookingStatusView({ initialBooking }: BookingStatusViewProps) {
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[#DCE3EC] pt-4">
           <Link
-            href="/"
+            href="/book"
             className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#00766B] px-5 text-sm font-bold text-white hover:bg-[#005E55]"
           >
             Book another court

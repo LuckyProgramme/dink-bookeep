@@ -15,6 +15,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import type { PublicAvailabilityResponse } from "@/lib/booking/types";
+import { BOOKING_DATE_SESSION_KEY } from "@/lib/booking/landing";
 import {
   buildAcceptedPrivacyConsent,
   type LegalDocumentTab,
@@ -35,6 +36,8 @@ import { LegalNoticeModal } from "./LegalNoticeModal";
 
 interface BookingFlowProps {
   initialAvailability: PublicAvailabilityResponse;
+  initialCourtId?: string;
+  preselectionNotices?: string[];
 }
 
 function generateUuid(): string {
@@ -44,13 +47,36 @@ function generateUuid(): string {
   return `dv-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-export function BookingFlow({ initialAvailability }: BookingFlowProps) {
+function getInitialDateWindowOffset(availability: PublicAvailabilityResponse): number {
+  const dates = listDateRange(
+    availability.minDate,
+    availability.maxDate,
+    availability.venue.timezone,
+  );
+  const idx = dates.indexOf(availability.date);
+  if (idx <= 0) return 0;
+  const maxOffset = Math.max(0, dates.length - 4);
+  return Math.min(Math.floor(idx / 4) * 4, maxOffset);
+}
+
+export function BookingFlow({
+  initialAvailability,
+  initialCourtId,
+  preselectionNotices = [],
+}: BookingFlowProps) {
   const router = useRouter();
   const [availability, setAvailability] = useState<PublicAvailabilityResponse>(initialAvailability);
   const [selectedDate, setSelectedDate] = useState<string>(initialAvailability.date);
-  const [selectedCourtId, setSelectedCourtId] = useState<string>(
-    initialAvailability.courts[0]?.court.id ?? "",
-  );
+  const [selectedCourtId, setSelectedCourtId] = useState<string>(() => {
+    if (
+      initialCourtId &&
+      initialAvailability.courts.some((c) => c.court.id === initialCourtId)
+    ) {
+      return initialCourtId;
+    }
+    return initialAvailability.courts[0]?.court.id ?? "";
+  });
+  const [notices, setNotices] = useState<string[]>(preselectionNotices);
   const [selectedSlots, setSelectedSlots] = useState<string[]>([]);
 
   const [customerName, setCustomerName] = useState("");
@@ -71,7 +97,9 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [legalConsentAccepted, setLegalConsentAccepted] = useState(false);
   const [legalModalTab, setLegalModalTab] = useState<LegalDocumentTab | null>(null);
-  const [dateWindowOffset, setDateWindowOffset] = useState(0);
+  const [dateWindowOffset, setDateWindowOffset] = useState<number>(() =>
+    getInitialDateWindowOffset(initialAvailability),
+  );
   const [isOffline, setIsOffline] = useState(false);
 
   // Per-submission-intent idempotency key: preserved on network timeout retries,
@@ -85,10 +113,15 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
 
   useEffect(() => {
     lastFetchedAtRef.current = Date.now();
+    try {
+      sessionStorage.setItem(BOOKING_DATE_SESSION_KEY, initialAvailability.date);
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
     return () => {
       fetchAbortRef.current?.abort();
     };
-  }, []);
+  }, [initialAvailability.date]);
 
   useEffect(() => {
     const syncOnline = () => setIsOffline(!navigator.onLine);
@@ -226,6 +259,11 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
     setSubmitError(null);
     setFieldErrors((prev) => ({ ...prev, slot: undefined }));
     rotateIdempotencyKey();
+    try {
+      sessionStorage.setItem(BOOKING_DATE_SESSION_KEY, dateStr);
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
     void fetchAvailability(dateStr);
   };
 
@@ -426,15 +464,15 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
       <section className="relative mb-6 overflow-hidden rounded-2xl bg-[#001F49] shadow-md">
         <div className="relative h-44 w-full sm:h-52">
           <Image
-            src="/brand/hero-court.jpg"
-            alt="DinkVision indoor pickleball courts"
+            src="/brand/court-hero-generated.png"
+            alt="BookNPickle indoor pickleball courts"
             fill
             className="object-cover object-center opacity-55"
             priority
           />
           <div className="absolute inset-0 bg-gradient-to-r from-[#001F49]/95 via-[#001F49]/80 to-[#001F49]/35" />
           <div className="relative z-10 flex h-full flex-col justify-center px-6 py-6 sm:px-10">
-            <p className="text-xs font-bold uppercase tracking-wider text-[#7FE3D9]">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#C8EA2B]">
               {availability.venue.name} • {availability.venue.timezone}
             </p>
             <h1 className="mt-1.5 text-2xl font-extrabold tracking-tight text-white sm:text-4xl">
@@ -446,6 +484,29 @@ export function BookingFlow({ initialAvailability }: BookingFlowProps) {
           </div>
         </div>
       </section>
+
+      {notices.length > 0 && (
+        <div
+          role="status"
+          className="mb-6 flex items-start justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+            <ul className="space-y-1">
+              {notices.map((msg) => (
+                <li key={msg}>{msg}</li>
+              ))}
+            </ul>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNotices([])}
+            className="min-h-[44px] shrink-0 rounded-lg px-3 text-xs font-bold text-amber-900 underline hover:bg-amber-100"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Main 2-column Desktop / Single-column Mobile Layout */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">

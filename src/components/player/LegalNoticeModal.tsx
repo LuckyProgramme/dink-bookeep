@@ -16,7 +16,7 @@ interface LegalNoticeModalProps {
   approvalServiceHoursNote: string;
   onSelectTab: (tab: LegalDocumentTab) => void;
   onClose: () => void;
-  onAgreeAndClose: () => void;
+  onAgreeAndClose?: () => void;
 }
 
 export function LegalNoticeModal({
@@ -166,14 +166,16 @@ export function LegalNoticeModal({
           >
             Close
           </button>
-          <button
-            type="button"
-            onClick={onAgreeAndClose}
-            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#00766B] px-5 text-sm font-bold text-white shadow-sm hover:bg-[#005E55]"
-          >
-            <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-            <span>Agree &amp; close</span>
-          </button>
+          {onAgreeAndClose && (
+            <button
+              type="button"
+              onClick={onAgreeAndClose}
+              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#00766B] px-5 text-sm font-bold text-white shadow-sm hover:bg-[#005E55]"
+            >
+              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+              <span>Agree &amp; close</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

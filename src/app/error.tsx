@@ -23,7 +23,7 @@ export default function GlobalErrorPage({
             Something went wrong
           </h1>
           <p className="mt-2 text-sm text-slate-600">
-            Something went wrong while loading DinkVision Court Booking. Please try again in a
+            Something went wrong while loading BookNPickle. Please try again in a
             moment.
           </p>
           {error.digest && (
@@ -41,7 +41,7 @@ export default function GlobalErrorPage({
               Try Again
             </button>
             <Link
-              href="/"
+              href="/book"
               className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#DCE3EC] bg-white px-5 text-sm font-bold text-[#001F49] hover:bg-slate-50"
             >
               Return to Booking
