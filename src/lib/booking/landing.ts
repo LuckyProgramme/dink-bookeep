@@ -1,6 +1,7 @@
 import { DateTime } from "luxon";
 
 export const BOOKING_DATE_SESSION_KEY = "bnp_selected_booking_date";
+export const BOOKING_COURT_SESSION_KEY = "bnp_selected_booking_court_id";
 
 const ISO_CALENDAR_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -32,7 +33,7 @@ export interface BookingPreselectionResult {
 }
 
 /**
- * Resolves `?date=` and `?courtId=` preselection parameters against live venue window bounds
+ * Resolves session or preselection date and courtId parameters against live venue window bounds
  * and active courts, clamping or falling back cleanly with user-facing recovery notices.
  */
 export function resolveBookingPreselection(
@@ -87,28 +88,6 @@ export function resolveBookingPreselection(
   };
 }
 
-/**
- * Builds a clean public `/book` href containing only `date` and `courtId` query parameters.
- */
-export function buildBookHref(params?: {
-  date?: string | null;
-  courtId?: string | null;
-}): string {
-  const search = new URLSearchParams();
-  const date = typeof params?.date === "string" ? params.date.trim() : "";
-  const courtId = typeof params?.courtId === "string" ? params.courtId.trim() : "";
-
-  if (date) {
-    search.set("date", date);
-  }
-  if (courtId) {
-    search.set("courtId", courtId);
-  }
-
-  const query = search.toString();
-  return query ? `/book?${query}` : "/book";
-}
-
 function pickFirstQueryValue(value: string | string[] | undefined): string | undefined {
   if (typeof value === "string") return value;
   if (Array.isArray(value)) return value[0];
@@ -116,16 +95,23 @@ function pickFirstQueryValue(value: string | string[] | undefined): string | und
 }
 
 /**
+ * Returns true when `date` or `courtId` query parameters are present in the URL search params.
+ */
+export function hasBookingQueryParams(
+  searchParams: Record<string, string | string[] | undefined>,
+): boolean {
+  return (
+    pickFirstQueryValue(searchParams.date) !== undefined ||
+    pickFirstQueryValue(searchParams.courtId) !== undefined
+  );
+}
+
+/**
  * Detects legacy `/?date=...` or `/?courtId=...` query parameters on `/` and returns
- * the canonical `/book` redirect target, or null when rendering the landing page.
+ * the clean `/book` redirect target, or null when rendering the landing page.
  */
 export function getLegacyBookingRedirectHref(
   searchParams: Record<string, string | string[] | undefined>,
 ): string | null {
-  const rawDate = pickFirstQueryValue(searchParams.date);
-  const rawCourtId = pickFirstQueryValue(searchParams.courtId);
-  if (rawDate === undefined && rawCourtId === undefined) {
-    return null;
-  }
-  return buildBookHref({ date: rawDate, courtId: rawCourtId });
+  return hasBookingQueryParams(searchParams) ? "/book" : null;
 }

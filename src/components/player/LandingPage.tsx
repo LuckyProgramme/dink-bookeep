@@ -15,12 +15,13 @@ import {
   ShieldCheck,
   Smartphone,
 } from "lucide-react";
-import {
-  BOOKING_DATE_SESSION_KEY,
-  buildBookHref,
-  isValidVenueCalendarDate,
-} from "@/lib/booking/landing";
+import { isValidVenueCalendarDate } from "@/lib/booking/landing";
 import type { PublicAvailabilityResponse } from "@/lib/booking/types";
+import {
+  persistBookingDate,
+  persistBookingSelection,
+  readStoredBookingDate,
+} from "@/lib/client/booking-selection";
 import { formatPhpHourlyRate } from "@/lib/client/format";
 import { PlayerFooter } from "./PlayerFooter";
 
@@ -34,14 +35,6 @@ const FALLBACK_COURT_IMAGES = [
   "/brand/court-03.jpg",
 ];
 
-function persistSelectedDate(dateStr: string) {
-  try {
-    sessionStorage.setItem(BOOKING_DATE_SESSION_KEY, dateStr);
-  } catch {
-    // Ignore storage quota / privacy mode errors
-  }
-}
-
 export function LandingPage({ initialAvailability }: LandingPageProps) {
   const router = useRouter();
   const { venue, minDate, maxDate, courts } = initialAvailability;
@@ -51,7 +44,6 @@ export function LandingPage({ initialAvailability }: LandingPageProps) {
   const carouselRef = useRef<HTMLDivElement | null>(null);
   const [canScrollPrev, setCanScrollPrev] = useState(false);
   const [canScrollNext, setCanScrollNext] = useState(courts.length > 1);
-  const [activeSlide, setActiveSlide] = useState(0);
 
   const syncCarouselMetrics = useCallback(() => {
     const el = carouselRef.current;
@@ -61,19 +53,7 @@ export function LandingPage({ initialAvailability }: LandingPageProps) {
     const left = el.scrollLeft;
     setCanScrollPrev(left > 6);
     setCanScrollNext(left < maxScroll - 6);
-
-    const firstCard = el.firstElementChild as HTMLElement | null;
-    if (!firstCard || courts.length <= 1) {
-      setActiveSlide(0);
-      return;
-    }
-
-    const step = firstCard.offsetWidth + 16;
-    if (step > 0) {
-      const idx = Math.round(left / step);
-      setActiveSlide(Math.min(Math.max(0, idx), Math.max(0, courts.length - 1)));
-    }
-  }, [courts.length]);
+  }, []);
 
   useEffect(() => {
     const frame = requestAnimationFrame(syncCarouselMetrics);
@@ -92,35 +72,18 @@ export function LandingPage({ initialAvailability }: LandingPageProps) {
     el.scrollBy({ left: delta * step, behavior: "smooth" });
   };
 
-  const scrollToSlide = (index: number) => {
-    const el = carouselRef.current;
-    if (!el) return;
-    const targetCard = el.children[index] as HTMLElement | undefined;
-    if (targetCard) {
-      el.scrollTo({ left: targetCard.offsetLeft, behavior: "smooth" });
-      return;
-    }
-    const firstCard = el.firstElementChild as HTMLElement | null;
-    const step = firstCard ? firstCard.offsetWidth + 16 : 300;
-    el.scrollTo({ left: index * step, behavior: "smooth" });
-  };
-
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
-      try {
-        const stored = sessionStorage.getItem(BOOKING_DATE_SESSION_KEY);
-        if (
-          stored &&
-          isValidVenueCalendarDate(stored, venue.timezone) &&
-          stored >= minDate &&
-          stored <= maxDate
-        ) {
-          setSelectedDate(stored);
-        }
-      } catch {
-        // Ignore sessionStorage restrictions
+      const stored = readStoredBookingDate();
+      if (
+        stored &&
+        isValidVenueCalendarDate(stored, venue.timezone) &&
+        stored >= minDate &&
+        stored <= maxDate
+      ) {
+        setSelectedDate(stored);
       }
     });
     return () => {
@@ -128,28 +91,28 @@ export function LandingPage({ initialAvailability }: LandingPageProps) {
     };
   }, [venue.timezone, minDate, maxDate]);
 
+  const getSafeSelectedDate = () =>
+    isValidVenueCalendarDate(selectedDate, venue.timezone) &&
+    selectedDate >= minDate &&
+    selectedDate <= maxDate
+      ? selectedDate
+      : minDate;
+
   const handleDateChange = (nextDate: string) => {
     setSelectedDate(nextDate);
     if (isValidVenueCalendarDate(nextDate, venue.timezone)) {
-      persistSelectedDate(nextDate);
+      persistBookingDate(nextDate);
     }
   };
 
   const handleQuickBookSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const safeDate =
-      isValidVenueCalendarDate(selectedDate, venue.timezone) &&
-      selectedDate >= minDate &&
-      selectedDate <= maxDate
-        ? selectedDate
-        : minDate;
-    persistSelectedDate(safeDate);
-    router.push(
-      buildBookHref({
-        date: safeDate,
-        courtId: selectedCourtId || undefined,
-      }),
-    );
+    const safeDate = getSafeSelectedDate();
+    persistBookingSelection({
+      date: safeDate,
+      courtId: selectedCourtId || null,
+    });
+    router.push("/book");
   };
 
   return (
@@ -296,8 +259,14 @@ export function LandingPage({ initialAvailability }: LandingPageProps) {
 
             <div className="flex flex-wrap items-center gap-2 sm:gap-3">
               <Link
-                href={buildBookHref({ date: selectedDate })}
-                onClick={() => persistSelectedDate(selectedDate)}
+                href="/book"
+                prefetch={false}
+                onClick={() =>
+                  persistBookingSelection({
+                    date: getSafeSelectedDate(),
+                    courtId: null,
+                  })
+                }
                 className="inline-flex min-h-[44px] items-center gap-1.5 text-sm font-bold text-[#00766B] hover:underline"
               >
                 <span>Compare all courts</span>
@@ -339,107 +308,81 @@ export function LandingPage({ initialAvailability }: LandingPageProps) {
               </p>
               <Link
                 href="/book"
+                prefetch={false}
                 className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#00766B] px-5 text-sm font-bold text-white hover:bg-[#005E55]"
               >
                 Open booking calendar
               </Link>
             </div>
           ) : (
-            <>
-              <div
-                ref={carouselRef}
-                onScroll={syncCarouselMetrics}
-                role="region"
-                aria-roledescription="carousel"
-                aria-label="Available courts"
-                className="no-scrollbar mt-4 flex snap-x snap-mandatory gap-4 overflow-x-auto scroll-smooth pb-1"
-              >
-                {courts.map(({ court, hoursLabel, isClosedAllDay }, index) => {
-                  const imgSrc =
-                    court.imageUrl ||
-                    FALLBACK_COURT_IMAGES[index % FALLBACK_COURT_IMAGES.length] ||
-                    "/brand/court-01.jpg";
-                  return (
-                    <article
-                      key={court.id}
-                      className="group flex w-[84%] shrink-0 snap-start flex-col overflow-hidden rounded-2xl border border-[#DCE3EC] bg-white shadow-sm transition hover:border-[#00766B]/50 hover:shadow-md sm:w-[calc((100%-1rem)/2)] lg:w-[calc((100%-2rem)/3)]"
-                    >
-                      <div className="relative h-32 w-full overflow-hidden bg-slate-100 sm:h-36">
-                        <Image
-                          src={imgSrc}
-                          alt={`${court.name} — ${court.surfaceLabel}`}
-                          fill
-                          className="object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                        />
-                        <span className="absolute right-2.5 top-2.5 rounded-full bg-[#001F49]/90 px-2.5 py-1 text-xs font-extrabold text-[#C8EA2B] shadow-sm backdrop-blur-sm">
-                          {formatPhpHourlyRate(court.hourlyRatePhp)}
-                        </span>
-                      </div>
+            <div
+              ref={carouselRef}
+              onScroll={syncCarouselMetrics}
+              role="region"
+              aria-roledescription="carousel"
+              aria-label="Available courts"
+              className="no-scrollbar mt-4 flex snap-x snap-mandatory gap-4 overflow-x-auto scroll-smooth pb-1"
+            >
+              {courts.map(({ court, hoursLabel, isClosedAllDay }, index) => {
+                const imgSrc =
+                  court.imageUrl ||
+                  FALLBACK_COURT_IMAGES[index % FALLBACK_COURT_IMAGES.length] ||
+                  "/brand/court-01.jpg";
+                return (
+                  <article
+                    key={court.id}
+                    className="group flex w-[84%] shrink-0 snap-start flex-col overflow-hidden rounded-2xl border border-[#DCE3EC] bg-white shadow-sm transition hover:border-[#00766B]/50 hover:shadow-md sm:w-[calc((100%-1rem)/2)] lg:w-[calc((100%-2rem)/3)]"
+                  >
+                    <div className="relative h-32 w-full overflow-hidden bg-slate-100 sm:h-36">
+                      <Image
+                        src={imgSrc}
+                        alt={`${court.name} — ${court.surfaceLabel}`}
+                        fill
+                        className="object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                      />
+                      <span className="absolute right-2.5 top-2.5 rounded-full bg-[#001F49]/90 px-2.5 py-1 text-xs font-extrabold text-[#C8EA2B] shadow-sm backdrop-blur-sm">
+                        {formatPhpHourlyRate(court.hourlyRatePhp)}
+                      </span>
+                    </div>
 
-                      <div className="flex flex-1 flex-col p-3.5 sm:p-4">
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <h3 className="text-base font-extrabold text-[#001F49]">
-                              {court.name}
-                            </h3>
-                            <p className="text-xs font-medium text-slate-600">
-                              {court.surfaceLabel}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-500">
-                          <Clock className="h-3.5 w-3.5 shrink-0 text-[#00766B]" aria-hidden="true" />
-                          <span>Today: {isClosedAllDay ? "Closed" : hoursLabel}</span>
-                        </div>
-
-                        <div className="mt-3">
-                          <Link
-                            href={buildBookHref({ date: selectedDate, courtId: court.id })}
-                            onClick={() => persistSelectedDate(selectedDate)}
-                            className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#00766B] bg-[#E6F7F5] px-4 text-sm font-bold text-[#00766B] transition-colors hover:bg-[#00766B] hover:text-white"
-                          >
-                            <span>View slots</span>
-                            <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                          </Link>
+                    <div className="flex flex-1 flex-col p-3.5 sm:p-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-base font-extrabold text-[#001F49]">
+                            {court.name}
+                          </h3>
+                          <p className="text-xs font-medium text-slate-600">
+                            {court.surfaceLabel}
+                          </p>
                         </div>
                       </div>
-                    </article>
-                  );
-                })}
-              </div>
 
-              {courts.length > 1 && (canScrollPrev || canScrollNext) && (
-                <div
-                  className="mt-2.5 flex items-center justify-center gap-1.5"
-                  role="tablist"
-                  aria-label="Court carousel slides"
-                >
-                  {courts.map(({ court }, index) => {
-                    const isActive = index === activeSlide;
-                    return (
-                      <button
-                        key={court.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={isActive}
-                        aria-label={`Jump to ${court.name}`}
-                        onClick={() => scrollToSlide(index)}
-                        className="inline-flex min-h-[28px] items-center justify-center px-1"
-                      >
-                        <span
-                          className={`block h-2 rounded-full transition-all ${
-                            isActive
-                              ? "w-6 bg-[#00766B]"
-                              : "w-2 bg-slate-300 hover:bg-slate-400"
-                          }`}
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </>
+                      <div className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+                        <Clock className="h-3.5 w-3.5 shrink-0 text-[#00766B]" aria-hidden="true" />
+                        <span>Today: {isClosedAllDay ? "Closed" : hoursLabel}</span>
+                      </div>
+
+                      <div className="mt-3">
+                        <Link
+                          href="/book"
+                          prefetch={false}
+                          onClick={() =>
+                            persistBookingSelection({
+                              date: getSafeSelectedDate(),
+                              courtId: court.id,
+                            })
+                          }
+                          className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#00766B] bg-[#E6F7F5] px-4 text-sm font-bold text-[#00766B] transition-colors hover:bg-[#00766B] hover:text-white"
+                        >
+                          <span>View slots</span>
+                          <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                        </Link>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
           )}
         </section>
 
@@ -544,8 +487,9 @@ export function LandingPage({ initialAvailability }: LandingPageProps) {
 
             <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
               <Link
-                href={buildBookHref({ date: selectedDate })}
-                onClick={() => persistSelectedDate(selectedDate)}
+                href="/book"
+                prefetch={false}
+                onClick={() => persistBookingDate(getSafeSelectedDate())}
                 className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#C8EA2B] px-6 text-sm font-extrabold text-[#001F49] shadow-sm transition-colors hover:bg-[#B6D81F]"
               >
                 <span>Book a Court</span>

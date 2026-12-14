@@ -58,6 +58,7 @@ export function PlayerHeader() {
           </Link>
           <Link
             href="/book"
+            prefetch={false}
             aria-current={isBookingFlow ? "page" : undefined}
             className={`inline-flex min-h-[44px] items-center justify-center whitespace-nowrap rounded-xl px-3 text-xs font-bold text-white shadow-sm transition-colors sm:px-4 sm:text-sm ${
               isBookingFlow
