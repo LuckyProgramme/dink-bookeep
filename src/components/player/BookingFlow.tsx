@@ -15,11 +15,18 @@ import {
   RefreshCw,
 } from "lucide-react";
 import type { PublicAvailabilityResponse } from "@/lib/booking/types";
-import { BOOKING_DATE_SESSION_KEY } from "@/lib/booking/landing";
+import { isValidVenueCalendarDate } from "@/lib/booking/landing";
 import {
   buildAcceptedPrivacyConsent,
   type LegalDocumentTab,
 } from "@/lib/booking/privacy";
+import {
+  persistBookingCourt,
+  persistBookingDate,
+  persistBookingSelection,
+  readStoredBookingCourtId,
+  readStoredBookingDate,
+} from "@/lib/client/booking-selection";
 import {
   addDaysLocal,
   calculateBookingPricing,
@@ -38,6 +45,7 @@ interface BookingFlowProps {
   initialAvailability: PublicAvailabilityResponse;
   initialCourtId?: string;
   preselectionNotices?: string[];
+  hasServerSelectionCookies?: boolean;
 }
 
 function generateUuid(): string {
@@ -63,11 +71,12 @@ export function BookingFlow({
   initialAvailability,
   initialCourtId,
   preselectionNotices = [],
+  hasServerSelectionCookies = false,
 }: BookingFlowProps) {
   const router = useRouter();
   const [availability, setAvailability] = useState<PublicAvailabilityResponse>(initialAvailability);
   const [selectedDate, setSelectedDate] = useState<string>(initialAvailability.date);
-  const [selectedCourtId, setSelectedCourtId] = useState<string>(() => {
+  const initialSelectedCourtId = useMemo(() => {
     if (
       initialCourtId &&
       initialAvailability.courts.some((c) => c.court.id === initialCourtId)
@@ -75,7 +84,8 @@ export function BookingFlow({
       return initialCourtId;
     }
     return initialAvailability.courts[0]?.court.id ?? "";
-  });
+  }, [initialCourtId, initialAvailability.courts]);
+  const [selectedCourtId, setSelectedCourtId] = useState<string>(initialSelectedCourtId);
   const [notices, setNotices] = useState<string[]>(preselectionNotices);
   const [selectedSlots, setSelectedSlots] = useState<string[]>([]);
 
@@ -107,21 +117,17 @@ export function BookingFlow({
   const idempotencyKeyRef = useRef<string>(generateUuid());
   const fetchAbortRef = useRef<AbortController | null>(null);
   const lastFetchedAtRef = useRef<number>(0);
+  const didSyncInitialSelectionRef = useRef<boolean>(false);
   const rotateIdempotencyKey = useCallback(() => {
     idempotencyKeyRef.current = generateUuid();
   }, []);
 
   useEffect(() => {
     lastFetchedAtRef.current = Date.now();
-    try {
-      sessionStorage.setItem(BOOKING_DATE_SESSION_KEY, initialAvailability.date);
-    } catch {
-      // Ignore storage quota / privacy mode errors
-    }
     return () => {
       fetchAbortRef.current?.abort();
     };
-  }, [initialAvailability.date]);
+  }, []);
 
   useEffect(() => {
     const syncOnline = () => setIsOffline(!navigator.onLine);
@@ -147,7 +153,7 @@ export function BookingFlow({
   }, [allDates, dateWindowOffset]);
 
   const fetchAvailability = useCallback(
-    async (targetDate: string) => {
+    async (targetDate: string, preferredCourtId?: string) => {
       fetchAbortRef.current?.abort();
       const controller = new AbortController();
       fetchAbortRef.current = controller;
@@ -167,10 +173,14 @@ export function BookingFlow({
         const next = data as PublicAvailabilityResponse;
         lastFetchedAtRef.current = Date.now();
         setAvailability(next);
-        const resolvedCourtId = next.courts.some((c) => c.court.id === selectedCourtId)
-          ? selectedCourtId
+        const targetCourtId = preferredCourtId ?? selectedCourtId;
+        const resolvedCourtId = next.courts.some((c) => c.court.id === targetCourtId)
+          ? targetCourtId
           : (next.courts[0]?.court.id ?? "");
         setSelectedCourtId(resolvedCourtId);
+        if (resolvedCourtId !== targetCourtId) {
+          persistBookingCourt(resolvedCourtId || null);
+        }
         // Drop any selected slots that have become unavailable, keeping still-valid selections
         setSelectedSlots((prevSlots) => {
           if (prevSlots.length === 0) return prevSlots;
@@ -200,6 +210,67 @@ export function BookingFlow({
     },
     [selectedCourtId, rotateIdempotencyKey],
   );
+
+  useEffect(() => {
+    if (didSyncInitialSelectionRef.current) return;
+
+    if (hasServerSelectionCookies) {
+      didSyncInitialSelectionRef.current = true;
+      persistBookingSelection({
+        date: initialAvailability.date,
+        courtId: initialSelectedCourtId || null,
+      });
+      return;
+    }
+
+    let active = true;
+    queueMicrotask(() => {
+      if (!active || didSyncInitialSelectionRef.current) return;
+      didSyncInitialSelectionRef.current = true;
+
+      const storedCourtId = readStoredBookingCourtId();
+      const validStoredCourtId =
+        storedCourtId && initialAvailability.courts.some((c) => c.court.id === storedCourtId)
+          ? storedCourtId
+          : null;
+
+      const storedDate = readStoredBookingDate();
+      const validStoredDate =
+        storedDate &&
+        isValidVenueCalendarDate(storedDate, initialAvailability.venue.timezone) &&
+        storedDate >= initialAvailability.minDate &&
+        storedDate <= initialAvailability.maxDate
+          ? storedDate
+          : null;
+
+      if (validStoredCourtId && validStoredCourtId !== initialSelectedCourtId) {
+        setSelectedCourtId(validStoredCourtId);
+      }
+
+      if (validStoredDate && validStoredDate !== initialAvailability.date) {
+        setSelectedDate(validStoredDate);
+        void fetchAvailability(validStoredDate, validStoredCourtId ?? initialSelectedCourtId);
+      }
+
+      persistBookingSelection({
+        date: validStoredDate ?? initialAvailability.date,
+        courtId: validStoredCourtId ?? (initialSelectedCourtId || null),
+      });
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    fetchAvailability,
+    hasServerSelectionCookies,
+    initialAvailability.courts,
+    initialAvailability.date,
+    initialAvailability.maxDate,
+    initialAvailability.minDate,
+    initialAvailability.venue.timezone,
+    initialSelectedCourtId,
+  ]);
 
   // Refresh availability on window focus with a 30s cooldown (FR01)
   useEffect(() => {
@@ -259,11 +330,7 @@ export function BookingFlow({
     setSubmitError(null);
     setFieldErrors((prev) => ({ ...prev, slot: undefined }));
     rotateIdempotencyKey();
-    try {
-      sessionStorage.setItem(BOOKING_DATE_SESSION_KEY, dateStr);
-    } catch {
-      // Ignore storage quota / privacy mode errors
-    }
+    persistBookingDate(dateStr);
     void fetchAvailability(dateStr);
   };
 
@@ -273,6 +340,7 @@ export function BookingFlow({
     setSubmitError(null);
     setFieldErrors((prev) => ({ ...prev, slot: undefined }));
     rotateIdempotencyKey();
+    persistBookingCourt(courtId);
   };
 
   const handleToggleSlot = (slotLocal: string) => {

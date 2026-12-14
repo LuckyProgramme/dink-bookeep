@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildBookHref,
   getLegacyBookingRedirectHref,
+  hasBookingQueryParams,
   isValidVenueCalendarDate,
   resolveBookingPreselection,
 } from "../landing";
@@ -157,25 +157,30 @@ describe("resolveBookingPreselection", () => {
   });
 });
 
-describe("buildBookHref and getLegacyBookingRedirectHref", () => {
-  it("builds clean /book URLs with only date and courtId", () => {
-    expect(buildBookHref()).toBe("/book");
-    expect(buildBookHref({ date: "2026-12-15" })).toBe("/book?date=2026-12-15");
-    expect(buildBookHref({ date: "2026-12-15", courtId: "court-1" })).toBe(
-      "/book?date=2026-12-15&courtId=court-1",
-    );
-    expect(buildBookHref({ date: "  ", courtId: null })).toBe("/book");
+describe("hasBookingQueryParams and getLegacyBookingRedirectHref", () => {
+  it("detects ?date= and ?courtId= query parameters", () => {
+    expect(hasBookingQueryParams({})).toBe(false);
+    expect(hasBookingQueryParams({ utm_source: "fb" })).toBe(false);
+    expect(hasBookingQueryParams({ date: "2026-12-15" })).toBe(true);
+    expect(hasBookingQueryParams({ courtId: "court-2" })).toBe(true);
+    expect(
+      hasBookingQueryParams({
+        date: ["2026-12-15", "2026-12-16"],
+        courtId: "court-2",
+      }),
+    ).toBe(true);
   });
 
-  it("redirects legacy /?date= and /?courtId= queries while leaving bare / alone", () => {
+  it("redirects legacy /?date= and /?courtId= queries to clean /book while leaving bare / alone", () => {
     expect(getLegacyBookingRedirectHref({})).toBeNull();
     expect(getLegacyBookingRedirectHref({ utm_source: "fb" })).toBeNull();
-    expect(getLegacyBookingRedirectHref({ date: "2026-12-15" })).toBe("/book?date=2026-12-15");
+    expect(getLegacyBookingRedirectHref({ date: "2026-12-15" })).toBe("/book");
+    expect(getLegacyBookingRedirectHref({ courtId: "court-2" })).toBe("/book");
     expect(
       getLegacyBookingRedirectHref({
         date: ["2026-12-15", "2026-12-16"],
         courtId: "court-2",
       }),
-    ).toBe("/book?date=2026-12-15&courtId=court-2");
+    ).toBe("/book");
   });
 });

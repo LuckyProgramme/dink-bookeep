@@ -1,7 +1,14 @@
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 import { getPool } from "@/lib/db";
 import { getPublicAvailability } from "@/lib/booking/availability";
-import { resolveBookingPreselection } from "@/lib/booking/landing";
+import {
+  BOOKING_COURT_SESSION_KEY,
+  BOOKING_DATE_SESSION_KEY,
+  hasBookingQueryParams,
+  resolveBookingPreselection,
+} from "@/lib/booking/landing";
 import { getPrimaryVenue } from "@/lib/booking/policy";
 import { getServerNow, getVenueDateWindowBounds } from "@/lib/time";
 import { PlayerHeader } from "@/components/player/PlayerHeader";
@@ -16,20 +23,19 @@ export const metadata: Metadata = {
     "Select your pickleball court, date, and hourly slots with live availability.",
 };
 
-function firstQueryParam(value?: string | string[]): string | undefined {
-  if (typeof value === "string") return value;
-  if (Array.isArray(value)) return value[0];
-  return undefined;
-}
-
 export default async function BookPage({
   searchParams,
 }: {
-  searchParams: Promise<{ date?: string | string[]; courtId?: string | string[] }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  const rawDate = firstQueryParam(params.date);
-  const rawCourtId = firstQueryParam(params.courtId);
+  if (hasBookingQueryParams(params)) {
+    redirect("/book");
+  }
+
+  const cookieStore = await cookies();
+  const rawDate = cookieStore.get(BOOKING_DATE_SESSION_KEY)?.value;
+  const rawCourtId = cookieStore.get(BOOKING_COURT_SESSION_KEY)?.value;
 
   const pool = getPool();
   const venue = await getPrimaryVenue(pool);
@@ -70,6 +76,7 @@ export default async function BookPage({
           initialAvailability={initialAvailability}
           initialCourtId={finalResolution.courtId}
           preselectionNotices={finalResolution.notices}
+          hasServerSelectionCookies={Boolean(rawDate || rawCourtId)}
         />
       </div>
       <PlayerFooter
